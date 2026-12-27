@@ -12,6 +12,9 @@ import CustomDomain from './pages/merchant/CustomDomain.jsx';
 import StoreSettings from './pages/merchant/StoreSettings.jsx';
 import AdminDashboard from './pages/admin/AdminDashboard.jsx';
 import AdminStores from './pages/admin/AdminStores.jsx';
+import AdminPlans from './pages/admin/AdminPlans.jsx';
+import AdminReservedSubdomains from './pages/admin/AdminReservedSubdomains.jsx';
+import AdminAuditLogs from './pages/admin/AdminAuditLogs.jsx';
 import { getRoleHomePath } from './lib/roles.js';
 
 function HomeRedirect() {
@@ -98,6 +101,30 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['admin']}>
                 <AdminStores />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/plans"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <AdminPlans />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/reserved-subdomains"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <AdminReservedSubdomains />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/audit-logs"
+            element={
+              <ProtectedRoute allowedRoles={['admin']}>
+                <AdminAuditLogs />
               </ProtectedRoute>
             }
           />

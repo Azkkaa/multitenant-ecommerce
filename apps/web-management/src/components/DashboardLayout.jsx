@@ -3,6 +3,9 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import {
   Store,
   ShieldCheck,
+  History,
+  Lock,
+  CreditCard,
   LayoutDashboard,
   Building2,
   Package,
@@ -36,7 +39,10 @@ export default function DashboardLayout({ title, headerActions = null, children 
         roleBadgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
         navItems: [
           { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true },
-          { to: '/admin/stores', label: 'Stores Directory', icon: Building2, end: false }
+          { to: '/admin/stores', label: 'Stores Directory', icon: Building2, end: false },
+          { to: '/admin/plans', label: 'Subscription Plans', icon: CreditCard, end: false },
+          { to: '/admin/reserved-subdomains', label: 'Reserved Subdomains', icon: Lock, end: false },
+          { to: '/admin/audit-logs', label: 'Audit Logs', icon: History, end: false }
         ]
       }
     : {
