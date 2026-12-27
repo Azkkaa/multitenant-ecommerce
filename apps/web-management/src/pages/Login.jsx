@@ -144,10 +144,10 @@ export default function Login() {
           <Store className="w-6 h-6" />
         </div>
         <h1 className="mt-4 text-2xl font-extrabold text-slate-900 tracking-tight">
-          Sign in to Merchant Portal
+          Sign in to your account
         </h1>
         <p className="mt-1.5 text-sm text-slate-500">
-          Manage your storefront, catalog, and custom domain
+          Enter your credentials to access your dashboard
         </p>
       </div>
 
@@ -248,7 +248,7 @@ export default function Login() {
                     setEmail(e.target.value);
                     if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: '' }));
                   }}
-                  placeholder="merchant@example.com"
+                  placeholder="you@example.com"
                   className={`w-full pl-10 pr-3.5 py-2.5 rounded-xl border text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600 ${
                     fieldErrors.email ? 'border-rose-400 bg-rose-50/30' : 'border-slate-300'
                   }`}
