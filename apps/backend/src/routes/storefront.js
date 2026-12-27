@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { supabase } from '../lib/supabase.js';
+import { logger } from '../lib/logger.js';
 import { tenantResolver } from '../middleware/tenantResolver.js';
 import { optionalAuthenticate } from '../middleware/optionalAuthenticate.js';
 import { strictLimiter, guestCheckoutLimiter } from '../middleware/security.js';
@@ -60,6 +61,28 @@ const checkoutSchema = z
   .strict();
 
 /**
+ * Parse PostgreSQL P0001 message formatted as `INSUFFICIENT_STOCK:<name>:<available>`
+ */
+function parseInsufficientStockMessage(message) {
+  const raw = String(message || '');
+  const prefix = 'INSUFFICIENT_STOCK:';
+  if (!raw.startsWith(prefix)) {
+    return { productName: 'requested product', availableStock: '0' };
+  }
+
+  const rest = raw.slice(prefix.length);
+  const lastColon = rest.lastIndexOf(':');
+  if (lastColon === -1) {
+    return { productName: rest || 'requested product', availableStock: '0' };
+  }
+
+  return {
+    productName: rest.slice(0, lastColon) || 'requested product',
+    availableStock: rest.slice(lastColon + 1) || '0'
+  };
+}
+
+/**
  * GET /api/storefront/config
  * Public configuration endpoint for tenant storefronts
  */
@@ -93,7 +116,7 @@ router.get('/config', tenantResolver, async (req, res, next) => {
 
 /**
  * POST /api/storefront/checkout
- * Zero-trust storefront checkout endpoint
+ * Zero-trust atomic storefront checkout powered by PostgreSQL RPC `create_atomic_checkout`.
  */
 router.post(
   '/checkout',
@@ -103,13 +126,14 @@ router.post(
   guestCheckoutLimiter,
   async (req, res, next) => {
     try {
+      const reqLog = req.log || logger;
       const validatedData = checkoutSchema.parse(req.body);
       const { customerName, customerWhatsapp, shippingAddress, courier, paymentMethod, items } =
         validatedData;
 
       // Rule A: Block Cash on Delivery (COD) for unauthenticated guests
       if (!req.user && paymentMethod === 'COD') {
-        req.log?.warn(
+        reqLog.warn(
           { tenantId: req.tenant.id, ip: req.ip, code: 'AUTH_REQUIRED_FOR_COD' },
           'Blocked unauthenticated guest COD checkout attempt'
         );
@@ -148,7 +172,7 @@ router.post(
         }
 
         if (missing.length > 0) {
-          req.log?.warn(
+          reqLog.warn(
             { tenantId: req.tenant.id, customerId: req.user.id, missing },
             'COD checkout blocked: unverified customer account'
           );
@@ -161,140 +185,98 @@ router.post(
         }
       }
 
-      // Consolidate duplicate product entries if submitted
-      const consolidatedMap = new Map();
-      let totalQty = 0;
-      for (const item of items) {
-        const current = consolidatedMap.get(item.productId) || 0;
-        consolidatedMap.set(item.productId, current + item.quantity);
-        totalQty += item.quantity;
-      }
+      const shippingCost = COURIER_RATES[courier];
 
-      const uniqueProductIds = Array.from(consolidatedMap.keys());
+      // Generate readable, unique order tracking code
+      const orderCode = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.random()
+        .toString(36)
+        .substring(2, 6)
+        .toUpperCase()}`;
 
-      // ZERO-TRUST PRICE & STOCK VERIFICATION:
-      // Fetch authoritative product records strictly scoped to this tenant
-      const { data: dbProducts, error: prodError } = await supabase
-        .from('products')
-        .select('id, name, price, stock, is_active')
-        .in('id', uniqueProductIds)
-        .eq('tenant_id', req.tenant.id)
-        .eq('is_active', true);
+      // Execute atomic checkout transaction (row-locked stock check, decrement, order + items insert)
+      const { data: rpcData, error: rpcError } = await supabase.rpc('create_atomic_checkout', {
+        p_tenant_id: req.tenant.id,
+        p_customer_id: req.user?.id || null,
+        p_order_code: orderCode,
+        p_customer_name: customerName,
+        p_customer_whatsapp: customerWhatsapp,
+        p_shipping_address: shippingAddress,
+        p_courier: courier,
+        p_shipping_cost: shippingCost,
+        p_payment_method: paymentMethod,
+        p_items: items.map((i) => ({ product_id: i.productId, quantity: i.quantity })),
+        p_guest_max_amount: GUEST_MAX_TOTAL_AMOUNT,
+        p_guest_max_items: GUEST_MAX_TOTAL_ITEMS
+      });
 
-      if (prodError) {
-        return next(prodError);
-      }
-
-      if (!dbProducts || dbProducts.length !== uniqueProductIds.length) {
-        return res.status(400).json({
-          error: 'One or more items in your cart are invalid or no longer available'
-        });
-      }
-
-      const dbProductMap = new Map(dbProducts.map((p) => [p.id, p]));
-
-      // Check stock sufficiency and compute server-side subtotal
-      let subtotal = 0;
-      for (const [productId, quantity] of consolidatedMap.entries()) {
-        const product = dbProductMap.get(productId);
-
-        if (product.stock < quantity) {
-          return res.status(400).json({
-            error: `Insufficient stock for product "${product.name}". Available: ${product.stock}`
+      if (rpcError) {
+        if (rpcError.code === 'P0001') {
+          const { productName, availableStock } = parseInsufficientStockMessage(rpcError.message);
+          return res.status(409).json({
+            error: `Insufficient stock for ${productName} (available: ${availableStock}).`,
+            code: 'INSUFFICIENT_STOCK'
           });
         }
 
-        subtotal += Number(product.price) * quantity;
-      }
+        if (rpcError.code === 'P0002') {
+          return res.status(404).json({
+            error: 'One or more products are unavailable or no longer active.',
+            code: 'PRODUCT_NOT_FOUND'
+          });
+        }
 
-      const shippingCost = COURIER_RATES[courier];
-      const totalAmount = subtotal + shippingCost;
-
-      // Rule B: Enforce guest checkout quantity and value cap
-      if (!req.user && (totalAmount > GUEST_MAX_TOTAL_AMOUNT || totalQty > GUEST_MAX_TOTAL_ITEMS)) {
-        req.log?.warn(
-          {
-            tenantId: req.tenant.id,
-            ip: req.ip,
-            totalAmount,
-            totalQty,
+        if (rpcError.code === 'P0003') {
+          reqLog.warn(
+            {
+              tenantId: req.tenant.id,
+              ip: req.ip,
+              code: 'GUEST_LIMIT_EXCEEDED'
+            },
+            'Blocked unauthenticated guest checkout exceeding order cap'
+          );
+          return res.status(403).json({
+            error:
+              'Guest checkout is limited to 3 items and Rp 300.000. Please sign in to place larger orders.',
             code: 'GUEST_LIMIT_EXCEEDED'
-          },
-          'Blocked unauthenticated guest checkout exceeding order cap'
-        );
-        return res.status(403).json({
-          error:
-            'Guest checkout is limited to 3 items and Rp 300.000. Please sign in to place larger orders.',
-          code: 'GUEST_LIMIT_EXCEEDED'
-        });
+          });
+        }
+
+        if (rpcError.code === 'P0004') {
+          return res.status(400).json({
+            error: 'Invalid cart items.',
+            code: 'INVALID_CART'
+          });
+        }
+
+        return next(rpcError);
       }
 
-    // Generate readable, unique order tracking code
-    const orderCode = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.random()
-      .toString(36)
-      .substring(2, 6)
-      .toUpperCase()}`;
+      const data = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+      if (!data) {
+        return next(new Error('Atomic checkout RPC returned empty result'));
+      }
 
-    // Insert order record
-    const { data: order, error: orderErr } = await supabase
-      .from('orders')
-      .insert({
-        tenant_id: req.tenant.id,
-        customer_id: req.user?.id || null,
-        order_code: orderCode,
-        customer_name: customerName,
-        customer_whatsapp: customerWhatsapp,
-        shipping_address: shippingAddress,
-        courier: courier,
-        payment_method: paymentMethod,
-        shipping_cost: shippingCost,
-        subtotal: subtotal,
-        total_amount: totalAmount,
-        status: 'pending'
-      })
-      .select('id, order_code, total_amount, status, payment_method')
-      .single();
+      reqLog.info(
+        {
+          tenantId: req.tenant.id,
+          orderId: data.id,
+          orderCode: data.order_code,
+          totalAmount: data.total_amount,
+          paymentMethod: data.payment_method
+        },
+        'Atomic checkout completed'
+      );
 
-    if (orderErr) {
-      return next(orderErr);
+      return res.status(201).json({
+        orderCode: data.order_code,
+        totalAmount: data.total_amount,
+        status: data.status,
+        paymentMethod: data.payment_method
+      });
+    } catch (err) {
+      next(err);
     }
-
-    // Insert order line items with authoritative prices
-    const orderItemsRows = Array.from(consolidatedMap.entries()).map(([productId, quantity]) => {
-      const product = dbProductMap.get(productId);
-      return {
-        order_id: order.id,
-        product_id: productId,
-        quantity: quantity,
-        unit_price: product.price,
-        total_price: Number(product.price) * quantity
-      };
-    });
-
-    const { error: itemsErr } = await supabase.from('order_items').insert(orderItemsRows);
-    if (itemsErr) {
-      return next(itemsErr);
-    }
-
-    // Decrement product stock
-    for (const [productId, quantity] of consolidatedMap.entries()) {
-      const product = dbProductMap.get(productId);
-      await supabase
-        .from('products')
-        .update({ stock: product.stock - quantity })
-        .eq('id', productId)
-        .eq('tenant_id', req.tenant.id);
-    }
-
-    return res.status(201).json({
-      orderCode: order.order_code,
-      totalAmount: order.total_amount,
-      status: order.status,
-      paymentMethod: order.payment_method
-    });
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 export default router;
