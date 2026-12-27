@@ -192,6 +192,24 @@ router.post('/register', async (req, res, next) => {
     const { email, password, fullName, storeName, subdomain } = registerSchema.parse(req.body);
     const reqLog = req.log || logger;
 
+    // Pre-check database-managed reserved subdomains
+    const { data: reservedSubdomain, error: reservedLookupError } = await supabase
+      .from('reserved_subdomains')
+      .select('id')
+      .eq('subdomain', subdomain)
+      .maybeSingle();
+
+    if (reservedLookupError) {
+      return next(reservedLookupError);
+    }
+
+    if (reservedSubdomain) {
+      return res.status(400).json({
+        error: 'This subdomain is reserved and cannot be registered.',
+        code: 'SUBDOMAIN_RESERVED'
+      });
+    }
+
     // Pre-check subdomain availability
     const { data: existingTenant, error: tenantLookupError } = await supabase
       .from('tenants')

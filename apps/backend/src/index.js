@@ -12,6 +12,7 @@ import {
 import { errorHandler } from './middleware/errorHandler.js';
 import authRoutes from './routes/auth.js';
 import adminRoutes from './routes/admin.js';
+import plansRoutes from './routes/plans.js';
 import storefrontRoutes from './routes/storefront.js';
 import storefrontAuthRoutes from './routes/storefrontAuth.js';
 import storefrontVerificationRoutes from './routes/storefrontVerification.js';
@@ -42,6 +43,7 @@ app.get('/health', (req, res) => {
 // Auth, Admin, Storefront & Tenant Management Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/plans', plansRoutes);
 app.use('/api/storefront', storefrontRoutes);
 app.use('/api/storefront', storefrontAuthRoutes);
 app.use('/api/storefront', storefrontVerificationRoutes);
