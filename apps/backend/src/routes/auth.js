@@ -224,7 +224,7 @@ router.post('/register', async (req, res, next) => {
 
     // Step 1: Hash password and insert into profile_merchant
     const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
-    const normalizedFullName = fullName || null;
+    const normalizedFullName = storeName;
 
     const { data: merchant, error: merchantInsertError } = await supabase
       .from('profile_merchant')
