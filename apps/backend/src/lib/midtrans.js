@@ -6,7 +6,8 @@ const PRODUCTION_SNAP_URL = 'https://app.midtrans.com/snap/v1/transactions';
 
 const ENABLED_PAYMENTS_MAP = {
   QRIS: ['other_qris', 'gopay'],
-  BANK_TRANSFER: ['bca_va', 'bni_va', 'bri_va', 'permata_va', 'echannel']
+  BANK_TRANSFER: ['bca_va', 'bni_va', 'bri_va', 'permata_va', 'echannel'],
+  ALL: ['other_qris', 'gopay', 'bca_va', 'bni_va', 'bri_va', 'permata_va', 'echannel']
 };
 
 function getServerKey() {
@@ -39,7 +40,7 @@ export function getMidtransClientKey() {
 }
 
 /**
- * Creates a Midtrans Snap transaction for QRIS or BANK_TRANSFER payments.
+ * Creates a Midtrans Snap transaction for QRIS, BANK_TRANSFER, or ALL supported methods.
  *
  * @param {{
  *   orderCode: string,
@@ -47,7 +48,7 @@ export function getMidtransClientKey() {
  *   customerName: string,
  *   customerPhone: string,
  *   customerEmail?: string,
- *   paymentMethod: 'QRIS' | 'BANK_TRANSFER'
+ *   paymentMethod?: 'QRIS' | 'BANK_TRANSFER' | 'ALL'
  * }} params
  * @returns {Promise<{ snapToken: string, snapRedirectUrl: string }>}
  */
@@ -57,16 +58,17 @@ export async function createSnapTransaction({
   customerName,
   customerPhone,
   customerEmail,
-  paymentMethod
+  paymentMethod = 'ALL'
 }) {
   const serverKey = getServerKey();
   if (!serverKey) {
     throw new Error('Midtrans payment gateway is not configured (missing MIDTRANS_SERVER_KEY)');
   }
 
-  const enabledPayments = ENABLED_PAYMENTS_MAP[paymentMethod];
+  const resolvedMethod = paymentMethod || 'ALL';
+  const enabledPayments = ENABLED_PAYMENTS_MAP[resolvedMethod];
   if (!enabledPayments) {
-    throw new Error(`Unsupported Midtrans payment method: ${paymentMethod}`);
+    throw new Error(`Unsupported Midtrans payment method: ${resolvedMethod}`);
   }
 
   const authHeader = `Basic ${Buffer.from(`${serverKey}:`).toString('base64')}`;

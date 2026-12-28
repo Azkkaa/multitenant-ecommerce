@@ -50,6 +50,149 @@ router.post('/midtrans', async (req, res, next) => {
       return res.status(403).json({ error: 'Invalid signature' });
     }
 
+    // Branch 1: Merchant Subscription Invoice (`SUB-*`)
+    if (order_id.startsWith('SUB-')) {
+      const { data: invoice, error: invoiceLookupError } = await supabase
+        .from('subscription_invoices')
+        .select('id, tenant_id, plan_id, invoice_code, billing_cycle, amount, status')
+        .eq('invoice_code', order_id)
+        .maybeSingle();
+
+      if (invoiceLookupError) {
+        return next(invoiceLookupError);
+      }
+
+      if (!invoice) {
+        reqLog.warn(
+          { invoiceCode: order_id, transactionId: transaction_id },
+          'Midtrans webhook received for unknown subscription invoice'
+        );
+        return res.status(404).json({ error: 'Subscription invoice not found' });
+      }
+
+      // Idempotency Guard: never re-extend an already paid subscription invoice
+      if (invoice.status === 'paid') {
+        reqLog.info(
+          {
+            invoiceCode: order_id,
+            tenantId: invoice.tenant_id,
+            transactionStatus: transaction_status
+          },
+          'Midtrans subscription webhook skipped (idempotent)'
+        );
+        return res.status(200).json({ received: true, idempotent: true });
+      }
+
+      let nextInvoiceStatus = invoice.status;
+
+      if (
+        transaction_status === 'settlement' ||
+        (transaction_status === 'capture' && fraud_status === 'accept')
+      ) {
+        const { data: tenant, error: tenantLookupError } = await supabase
+          .from('tenants')
+          .select('id, subscription_expires_at')
+          .eq('id', invoice.tenant_id)
+          .maybeSingle();
+
+        if (tenantLookupError) {
+          return next(tenantLookupError);
+        }
+
+        if (!tenant) {
+          reqLog.warn(
+            { invoiceCode: order_id, tenantId: invoice.tenant_id },
+            'Midtrans subscription webhook tenant not found'
+          );
+          return res.status(404).json({ error: 'Tenant not found' });
+        }
+
+        const now = new Date();
+        const currentExpiresAt = tenant.subscription_expires_at
+          ? new Date(tenant.subscription_expires_at)
+          : null;
+        const baseDate =
+          currentExpiresAt &&
+          !Number.isNaN(currentExpiresAt.getTime()) &&
+          currentExpiresAt > now
+            ? currentExpiresAt
+            : now;
+        const durationDays = invoice.billing_cycle === 'yearly' ? 365 : 30;
+        const periodEnd = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+        const { error: invoiceUpdateError } = await supabase
+          .from('subscription_invoices')
+          .update({
+            status: 'paid',
+            payment_gateway_ref: transaction_id,
+            paid_at: now.toISOString(),
+            period_start: baseDate.toISOString(),
+            period_end: periodEnd.toISOString()
+          })
+          .eq('id', invoice.id);
+
+        if (invoiceUpdateError) {
+          return next(invoiceUpdateError);
+        }
+
+        const { error: tenantUpdateError } = await supabase
+          .from('tenants')
+          .update({
+            subscription_status: 'active',
+            plan_id: invoice.plan_id,
+            subscription_expires_at: periodEnd.toISOString()
+          })
+          .eq('id', invoice.tenant_id);
+
+        if (tenantUpdateError) {
+          return next(tenantUpdateError);
+        }
+
+        nextInvoiceStatus = 'paid';
+      } else if (transaction_status === 'expire') {
+        const { error: expireError } = await supabase
+          .from('subscription_invoices')
+          .update({
+            status: 'expired',
+            payment_gateway_ref: transaction_id
+          })
+          .eq('id', invoice.id);
+
+        if (expireError) {
+          return next(expireError);
+        }
+
+        nextInvoiceStatus = 'expired';
+      } else if (transaction_status === 'cancel' || transaction_status === 'deny') {
+        const { error: failError } = await supabase
+          .from('subscription_invoices')
+          .update({
+            status: 'failed',
+            payment_gateway_ref: transaction_id
+          })
+          .eq('id', invoice.id);
+
+        if (failError) {
+          return next(failError);
+        }
+
+        nextInvoiceStatus = 'failed';
+      }
+
+      reqLog.info(
+        {
+          invoiceCode: order_id,
+          tenantId: invoice.tenant_id,
+          transactionStatus: transaction_status,
+          nextStatus: nextInvoiceStatus
+        },
+        'Midtrans subscription webhook processed'
+      );
+
+      return res.status(200).json({ received: true });
+    }
+
+    // Branch 2: Customer Storefront Order (`ORD-*`)
     const { data: order, error: lookupError } = await supabase
       .from('orders')
       .select('id, order_code, status, payment_status')

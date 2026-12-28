@@ -20,6 +20,7 @@ import customDomainRoutes from './routes/customDomain.js';
 import productsRoutes from './routes/products.js';
 import tenantSettingsRoutes from './routes/tenantSettings.js';
 import merchantOrdersRoutes from './routes/merchantOrders.js';
+import merchantRoutes from './routes/merchant.js';
 import webhooksRoutes from './routes/webhooks.js';
 import { initWhatsAppBot } from './lib/baileys.js';
 
@@ -45,6 +46,7 @@ app.get('/health', (req, res) => {
 app.use('/api/webhooks', webhooksRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
+app.use('/api/merchant', merchantRoutes);
 app.use('/api/plans', plansRoutes);
 app.use('/api/storefront', storefrontRoutes);
 app.use('/api/storefront', storefrontAuthRoutes);

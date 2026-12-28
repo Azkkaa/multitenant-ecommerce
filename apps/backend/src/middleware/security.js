@@ -136,6 +136,7 @@ export const dynamicCors = (req, res, next) => {
 
   const isManagementRoute =
     path.startsWith('/api/tenants') ||
+    path.startsWith('/api/merchant') ||
     path.startsWith('/api/auth') ||
     path.startsWith('/api/admin') ||
     path.startsWith('/api/plans');

@@ -55,7 +55,9 @@ const TENANT_PUBLIC_COLUMNS = [
   'theme_color',
   'logo_url',
   'description',
-  'subscription_status'
+  'subscription_status',
+  'plan_id',
+  'subscription_expires_at'
 ].join(', ');
 
 const registerSchema = z.object({
@@ -506,20 +508,9 @@ router.post('/verify-email', async (req, res, next) => {
       return next(merchantUpdateError);
     }
 
-    // Activate merchant store strictly if currently 'inactive' (never override 'suspended')
-    const { error: tenantActivateError } = await supabase
-      .from('tenants')
-      .update({ subscription_status: 'active' })
-      .eq('owner_id', tokenRow.account_id)
-      .eq('subscription_status', 'inactive');
-
-    if (tenantActivateError) {
-      return next(tenantActivateError);
-    }
-
     reqLog.info(
       { accountId: tokenRow.account_id },
-      'Merchant email verified and storefront activated'
+      'Merchant email verified; storefront remains inactive until subscription payment settles'
     );
 
     return res.status(200).json({
