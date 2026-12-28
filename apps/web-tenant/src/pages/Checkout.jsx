@@ -18,13 +18,16 @@ import {
   CreditCard,
   Lock,
   LogIn,
-  ShieldAlert
+  ShieldAlert,
+  Clock,
+  RefreshCw
 } from 'lucide-react';
 import { useTenant } from '../context/TenantContext.jsx';
 import { useCart } from '../context/CartContext.jsx';
 import { useCustomerAuth } from '../context/CustomerAuthContext.jsx';
 import { formatIDR } from '../lib/format.js';
 import { apiRequest } from '../lib/api.js';
+import { loadMidtransSnap } from '../lib/midtrans.js';
 
 const COURIER_OPTIONS = [
   { id: 'JNE', name: 'JNE Regular', est: '2 - 3 Days', rate: 18000 },
@@ -117,6 +120,9 @@ export default function Checkout() {
   const [submitError, setSubmitError] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState(null);
+  const [paymentState, setPaymentState] = useState(null);
+  const [snapFallback, setSnapFallback] = useState(false);
+  const [isOpeningSnap, setIsOpeningSnap] = useState(false);
   const [copiedOrderId, setCopiedOrderId] = useState(false);
 
   const isCustomerVerified = Boolean(
@@ -225,6 +231,36 @@ export default function Checkout() {
     setErrors((prev) => ({ ...prev, [name]: err }));
   };
 
+  const openSnapPayment = async (snapToken) => {
+    if (!snapToken) return;
+
+    setIsOpeningSnap(true);
+    setSnapFallback(false);
+
+    try {
+      const snap = await loadMidtransSnap();
+      snap.pay(snapToken, {
+        onSuccess: () => {
+          setPaymentState('submitted');
+        },
+        onPending: () => {
+          setPaymentState('pending');
+        },
+        onError: () => {
+          setPaymentState('error');
+        },
+        onClose: () => {
+          setPaymentState((prev) => (prev === 'submitted' ? 'submitted' : 'pending'));
+        }
+      });
+    } catch {
+      setSnapFallback(true);
+      setPaymentState('pending');
+    } finally {
+      setIsOpeningSnap(false);
+    }
+  };
+
   // Handle Real Backend Checkout Submission
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -272,10 +308,17 @@ export default function Checkout() {
       });
 
       const authoritativeTotal = Number(result?.totalAmount ?? grandTotal);
+      const resolvedPaymentMethod = result?.paymentMethod || formData.paymentMethod;
+      const snapToken = result?.snapToken || null;
+      const snapRedirectUrl = result?.snapRedirectUrl || null;
 
       const orderReceipt = {
         orderId: result.orderCode,
+        orderCode: result.orderCode,
         status: result.status || 'pending',
+        paymentStatus: result?.paymentStatus || (resolvedPaymentMethod === 'COD' ? 'unpaid' : 'pending'),
+        snapToken,
+        snapRedirectUrl,
         date: new Date().toLocaleDateString('id-ID', {
           day: 'numeric',
           month: 'long',
@@ -289,11 +332,19 @@ export default function Checkout() {
         subtotal,
         shippingCost,
         grandTotal: authoritativeTotal,
-        paymentMethod: result?.paymentMethod || formData.paymentMethod
+        totalAmount: authoritativeTotal,
+        paymentMethod: resolvedPaymentMethod
       };
 
       setConfirmedOrder(orderReceipt);
       clearCart();
+
+      if (resolvedPaymentMethod !== 'COD' && snapToken) {
+        setPaymentState('pending');
+        await openSnapPayment(snapToken);
+      } else {
+        setPaymentState(null);
+      }
     } catch (err) {
       // Map field-level Zod validation errors from backend if provided
       if (Array.isArray(err?.details)) {
@@ -330,35 +381,161 @@ export default function Checkout() {
   };
 
   // ==========================================
-  // VIEW: ORDER CONFIRMED RECEIPT VIEW
+  // VIEW: ORDER CONFIRMED / PAYMENT RECEIPT VIEW
   // ==========================================
   if (confirmedOrder) {
+    const isSnapOrder =
+      confirmedOrder.paymentMethod !== 'COD' && Boolean(confirmedOrder.snapToken);
+
     const whatsappMessage = encodeURIComponent(
       `Halo ${tenant.storeName}, saya telah membuat pesanan dengan nomor ${confirmedOrder.orderId} senilai ${formatIDR(
         confirmedOrder.grandTotal
       )}. Mohon informasi status pengirimannya. Terima kasih!`
     );
 
+    let bannerBadge = `Order Confirmed • ${confirmedOrder.status}`;
+    let bannerTitle = 'Thank You for Your Order!';
+    let bannerSubtitle = (
+      <>
+        Your order has been recorded with{' '}
+        <strong className="text-slate-900">{tenant.storeName}</strong>.
+      </>
+    );
+    let bannerIconBg = 'bg-[var(--color-primary)]';
+    let BannerIcon = CheckCircle2;
+
+    if (isSnapOrder) {
+      if (paymentState === 'submitted') {
+        bannerBadge = 'Payment Submitted';
+        bannerTitle = 'Payment Submitted!';
+        bannerSubtitle = 'Payment submitted! We are confirming your payment automatically.';
+        bannerIconBg = 'bg-emerald-600';
+        BannerIcon = CheckCircle2;
+      } else if (paymentState === 'error') {
+        bannerBadge = 'Payment Unsuccessful';
+        bannerTitle = 'Payment Could Not Be Completed';
+        bannerSubtitle =
+          'Something went wrong with your payment attempt. Your order is saved—please try paying again below.';
+        bannerIconBg = 'bg-rose-600';
+        BannerIcon = AlertCircle;
+      } else {
+        bannerBadge = 'Waiting for Payment';
+        bannerTitle = 'Complete Your Payment';
+        bannerSubtitle =
+          'Waiting for payment. Complete your transfer or scan QRIS before it expires.';
+        bannerIconBg = 'bg-amber-500';
+        BannerIcon = Clock;
+      }
+    }
+
     return (
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12">
         <div className="bg-white rounded-2xl border border-[var(--border-tint)] shadow-sm overflow-hidden">
           {/* Header Banner with Warm Tinted Surface */}
           <div className="bg-[var(--surface-tint)] border-b border-[var(--border-tint)] p-6 sm:p-8 text-center">
-            <div className="w-16 h-16 rounded-full bg-[var(--color-primary)] text-white flex items-center justify-center mx-auto mb-4 shadow-sm">
-              <CheckCircle2 className="w-9 h-9" />
+            <div
+              className={`w-16 h-16 rounded-full ${bannerIconBg} text-white flex items-center justify-center mx-auto mb-4 shadow-sm`}
+            >
+              <BannerIcon className="w-9 h-9" />
             </div>
             <span className="text-xs font-bold uppercase tracking-wider text-[var(--color-primary)] bg-[var(--surface-tint-strong)] border border-[var(--border-tint)] px-3 py-1 rounded-full shadow-2xs">
-              Order Confirmed &bull; {confirmedOrder.status}
+              {bannerBadge}
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-3">
-              Thank You for Your Order!
+              {bannerTitle}
             </h1>
-            <p className="mt-1 text-xs sm:text-sm text-slate-600">
-              Your order has been recorded with <strong className="text-slate-900">{tenant.storeName}</strong>.
+            <p className="mt-1 text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">
+              {bannerSubtitle}
             </p>
           </div>
 
           <div className="p-6 sm:p-8 space-y-8">
+            {/* Midtrans Snap Action Panel for Unpaid Online Orders */}
+            {isSnapOrder && paymentState !== 'submitted' && (
+              <div
+                className={`rounded-xl border p-4 sm:p-5 ${
+                  paymentState === 'error'
+                    ? 'bg-rose-50/70 border-rose-200'
+                    : 'bg-amber-50/70 border-amber-200'
+                }`}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p
+                      className={`text-sm font-bold ${
+                        paymentState === 'error' ? 'text-rose-900' : 'text-amber-950'
+                      }`}
+                    >
+                      {snapFallback
+                        ? 'Payment popup could not be opened'
+                        : paymentState === 'error'
+                        ? 'Retry your online payment'
+                        : 'Finish paying via Midtrans'}
+                    </p>
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        paymentState === 'error' ? 'text-rose-800' : 'text-amber-900'
+                      }`}
+                    >
+                      {snapFallback
+                        ? 'Your browser may have blocked the payment popup. Continue directly on the Midtrans payment page.'
+                        : 'Use your order code above as reference. Your order status will update automatically once payment settles.'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 flex-shrink-0">
+                    {snapFallback && confirmedOrder.snapRedirectUrl ? (
+                      <a
+                        href={confirmedOrder.snapRedirectUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[var(--color-primary)] hover:brightness-95 transition-all shadow-xs"
+                      >
+                        <CreditCard className="w-4 h-4" />
+                        <span>Complete Payment on Midtrans</span>
+                        <ExternalLink className="w-3.5 h-3.5 opacity-80" />
+                      </a>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isOpeningSnap}
+                          onClick={() => openSnapPayment(confirmedOrder.snapToken)}
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[var(--color-primary)] hover:brightness-95 disabled:opacity-60 transition-all shadow-xs"
+                        >
+                          {isOpeningSnap ? (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              <span>Opening...</span>
+                            </>
+                          ) : (
+                            <>
+                              <CreditCard className="w-4 h-4" />
+                              <span>
+                                {paymentState === 'error' ? 'Pay Now' : 'Resume Payment'}
+                              </span>
+                            </>
+                          )}
+                        </button>
+
+                        {confirmedOrder.snapRedirectUrl && (
+                          <a
+                            href={confirmedOrder.snapRedirectUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-slate-700 bg-white border border-[var(--border-tint)] hover:bg-[var(--surface-tint)] transition-colors"
+                          >
+                            <span>Open Payment Page</span>
+                            <ExternalLink className="w-3.5 h-3.5 opacity-70" />
+                          </a>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Order Reference Box */}
             <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-xl bg-[var(--surface-page)] border border-[var(--border-tint)]">
               <div>

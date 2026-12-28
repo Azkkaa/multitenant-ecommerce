@@ -9,12 +9,15 @@ import {
   ChevronLeft,
   ChevronRight,
   Calendar,
-  CreditCard
+  CreditCard,
+  ExternalLink,
+  CheckCircle2
 } from 'lucide-react';
 import { useTenant } from '../context/TenantContext.jsx';
 import { useCustomerAuth } from '../context/CustomerAuthContext.jsx';
 import { apiRequest, ApiError } from '../lib/api.js';
 import { formatIDR } from '../lib/format.js';
+import { loadMidtransSnap } from '../lib/midtrans.js';
 
 const ORDER_DATE_FORMATTER = new Intl.DateTimeFormat('id-ID', {
   dateStyle: 'medium',
@@ -40,6 +43,25 @@ const PAYMENT_METHOD_LABELS = {
   QRIS: 'QRIS',
   BANK_TRANSFER: 'Bank Transfer',
   COD: 'COD'
+};
+
+const PAYMENT_STATUS_BADGES = {
+  pending: {
+    label: 'Waiting Payment',
+    className: 'bg-amber-50 text-amber-700 border-amber-200'
+  },
+  paid: {
+    label: 'Paid',
+    className: 'bg-emerald-50 text-emerald-700 border-emerald-200'
+  },
+  expired: {
+    label: 'Expired',
+    className: 'bg-slate-100 text-slate-600 border-slate-200'
+  },
+  failed: {
+    label: 'Payment Failed',
+    className: 'bg-rose-50 text-rose-700 border-rose-200'
+  }
 };
 
 function formatOrderDate(dateStr) {
@@ -116,6 +138,8 @@ export default function Orders() {
   const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 0 });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [payingOrderId, setPayingOrderId] = useState(null);
+  const [paymentNotice, setPaymentNotice] = useState(null);
 
   const fetchOrders = useCallback(
     async (targetPage) => {
@@ -159,6 +183,56 @@ export default function Orders() {
     }
   }, [authLoading, customer, page, fetchOrders]);
 
+  const handlePayNow = async (order) => {
+    setPaymentNotice(null);
+
+    if (!order.snap_token) {
+      if (order.snap_redirect_url) {
+        window.open(order.snap_redirect_url, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
+
+    setPayingOrderId(order.id);
+    try {
+      const snap = await loadMidtransSnap();
+      snap.pay(order.snap_token, {
+        onSuccess: () => {
+          setPaymentNotice({
+            type: 'success',
+            message: `Payment submitted for ${order.order_code}. We are confirming your payment automatically.`
+          });
+          fetchOrders(page);
+        },
+        onPending: () => {
+          setPaymentNotice({
+            type: 'info',
+            message: `Waiting for payment on ${order.order_code}. Complete your transfer or scan QRIS before it expires.`
+          });
+          fetchOrders(page);
+        },
+        onError: () => {
+          setPaymentNotice({
+            type: 'error',
+            message: `Payment attempt failed for ${order.order_code}. Please try again.`
+          });
+        },
+        onClose: () => {}
+      });
+    } catch {
+      if (order.snap_redirect_url) {
+        window.open(order.snap_redirect_url, '_blank', 'noopener,noreferrer');
+      } else {
+        setPaymentNotice({
+          type: 'error',
+          message: 'Unable to open payment popup. Please disable adblockers and try again.'
+        });
+      }
+    } finally {
+      setPayingOrderId(null);
+    }
+  };
+
   if (!tenant) return null;
 
   if (!authLoading && !customer) {
@@ -193,6 +267,31 @@ export default function Orders() {
           </button>
         )}
       </div>
+
+      {/* Payment Feedback Notice */}
+      {paymentNotice && (
+        <div
+          role="status"
+          className={`mb-6 flex items-start gap-3 p-4 rounded-xl border text-xs sm:text-sm ${
+            paymentNotice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : paymentNotice.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          {paymentNotice.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle
+              className={`w-4 h-4 flex-shrink-0 mt-0.5 ${
+                paymentNotice.type === 'error' ? 'text-rose-600' : 'text-amber-600'
+              }`}
+            />
+          )}
+          <span className="font-medium">{paymentNotice.message}</span>
+        </div>
+      )}
 
       {/* Loading State */}
       {(authLoading || loading) && <OrdersSkeleton />}
@@ -244,6 +343,13 @@ export default function Orders() {
               const statusKey = (order.status || 'pending').toLowerCase();
               const statusClass =
                 STATUS_STYLES[statusKey] || 'bg-slate-100 text-slate-700 border-slate-200';
+              const paymentStatusKey = (order.payment_status || '').toLowerCase();
+              const paymentStatusBadge = PAYMENT_STATUS_BADGES[paymentStatusKey] || null;
+              const canResumePayment =
+                statusKey === 'pending' &&
+                order.payment_method !== 'COD' &&
+                Boolean(order.snap_token || order.snap_redirect_url);
+              const isOpeningThisOrder = payingOrderId === order.id;
               const orderItems = Array.isArray(order.order_items) ? order.order_items : [];
 
               return (
@@ -270,6 +376,14 @@ export default function Orders() {
                           <span>
                             {PAYMENT_METHOD_LABELS[order.payment_method] || order.payment_method}
                           </span>
+                        </span>
+                      )}
+
+                      {paymentStatusBadge && (
+                        <span
+                          className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold border ${paymentStatusBadge.className}`}
+                        >
+                          {paymentStatusBadge.label}
                         </span>
                       )}
 
@@ -330,11 +444,37 @@ export default function Orders() {
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-2">
-                      <span className="text-xs font-medium text-slate-500">Total</span>
-                      <span className="text-base font-extrabold text-[var(--color-primary)]">
-                        {formatIDR(order.total_amount)}
-                      </span>
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-slate-500">Total</span>
+                        <span className="text-base font-extrabold text-[var(--color-primary)]">
+                          {formatIDR(order.total_amount)}
+                        </span>
+                      </div>
+
+                      {canResumePayment && (
+                        <button
+                          type="button"
+                          disabled={isOpeningThisOrder}
+                          onClick={() => handlePayNow(order)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-[var(--color-primary)] hover:brightness-95 disabled:opacity-60 transition-all shadow-xs"
+                        >
+                          {isOpeningThisOrder ? (
+                            <>
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              <span>Opening...</span>
+                            </>
+                          ) : (
+                            <>
+                              <CreditCard className="w-3.5 h-3.5" />
+                              <span>Pay Now</span>
+                              {!order.snap_token && order.snap_redirect_url && (
+                                <ExternalLink className="w-3 h-3 opacity-80" />
+                              )}
+                            </>
+                          )}
+                        </button>
+                      )}
                     </div>
                   </div>
                 </article>
