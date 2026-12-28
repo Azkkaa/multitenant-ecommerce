@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { supabase } from '../lib/supabase.js';
+import { createSnapTransaction } from '../lib/midtrans.js';
 import { logger } from '../lib/logger.js';
 import { tenantResolver } from '../middleware/tenantResolver.js';
 import { optionalAuthenticate } from '../middleware/optionalAuthenticate.js';
@@ -256,22 +257,94 @@ router.post(
         return next(new Error('Atomic checkout RPC returned empty result'));
       }
 
+      if (paymentMethod === 'COD') {
+        reqLog.info(
+          {
+            tenantId: req.tenant.id,
+            orderId: data.id,
+            orderCode: data.order_code,
+            totalAmount: data.total_amount,
+            paymentMethod: data.payment_method,
+            paymentStatus: 'unpaid'
+          },
+          'Atomic checkout completed'
+        );
+
+        return res.status(201).json({
+          orderCode: data.order_code,
+          totalAmount: data.total_amount,
+          status: data.status,
+          paymentMethod: data.payment_method,
+          paymentStatus: 'unpaid',
+          snapToken: null,
+          snapRedirectUrl: null
+        });
+      }
+
+      let snapToken;
+      let snapRedirectUrl;
+      try {
+        const snapResult = await createSnapTransaction({
+          orderCode: data.order_code,
+          grossAmount: data.total_amount,
+          customerName,
+          customerPhone: customerWhatsapp,
+          customerEmail: req.user?.email,
+          paymentMethod
+        });
+        snapToken = snapResult.snapToken;
+        snapRedirectUrl = snapResult.snapRedirectUrl;
+      } catch (midtransErr) {
+        reqLog.error(
+          {
+            err: midtransErr,
+            tenantId: req.tenant.id,
+            orderId: data.id,
+            orderCode: data.order_code,
+            paymentMethod
+          },
+          'Failed to initialize Midtrans Snap transaction'
+        );
+        return res.status(502).json({
+          error: 'Unable to initialize payment gateway. Please try again.',
+          code: 'PAYMENT_GATEWAY_ERROR'
+        });
+      }
+
+      const { error: snapUpdateError } = await supabase
+        .from('orders')
+        .update({
+          payment_status: 'pending',
+          snap_token: snapToken,
+          snap_redirect_url: snapRedirectUrl
+        })
+        .eq('id', data.id)
+        .eq('tenant_id', req.tenant.id);
+
+      if (snapUpdateError) {
+        return next(snapUpdateError);
+      }
+
       reqLog.info(
         {
           tenantId: req.tenant.id,
           orderId: data.id,
           orderCode: data.order_code,
           totalAmount: data.total_amount,
-          paymentMethod: data.payment_method
+          paymentMethod: data.payment_method,
+          paymentStatus: 'pending'
         },
-        'Atomic checkout completed'
+        'Atomic checkout completed with Midtrans Snap'
       );
 
       return res.status(201).json({
         orderCode: data.order_code,
         totalAmount: data.total_amount,
         status: data.status,
-        paymentMethod: data.payment_method
+        paymentMethod: data.payment_method,
+        paymentStatus: 'pending',
+        snapToken,
+        snapRedirectUrl
       });
     } catch (err) {
       next(err);

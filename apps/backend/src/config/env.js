@@ -20,7 +20,11 @@ const envSchema = z.object({
   JWT_ACCESS_SECRET: z.string().min(1).optional(),
   JWT_REFRESH_SECRET: z.string().min(1).optional(),
   JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
-  JWT_REFRESH_EXPIRES_IN: z.string().default('7d')
+  JWT_REFRESH_EXPIRES_IN: z.string().default('7d'),
+  MIDTRANS_IS_PRODUCTION: z.string().default('false'),
+  MIDTRANS_SERVER_KEY: z.string().optional(),
+  MIDTRANS_CLIENT_KEY: z.string().optional(),
+  MIDTRANS_SIGNATURE_SECRET_KEY: z.string().optional()
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -277,7 +277,7 @@ router.get(
       const { data, error, count } = await supabase
         .from('orders')
         .select(
-          'id, order_code, customer_name, courier, payment_method, shipping_cost, total_amount, status, created_at, order_items ( id, product_id, quantity, unit_price, products ( name, image_url ) )',
+          'id, order_code, customer_name, courier, payment_method, payment_status, snap_token, snap_redirect_url, paid_at, shipping_cost, total_amount, status, created_at, order_items ( id, product_id, quantity, unit_price, products ( name, image_url ) )',
           { count: 'exact' }
         )
         .eq('tenant_id', req.tenant.id)
