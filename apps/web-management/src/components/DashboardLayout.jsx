@@ -56,6 +56,7 @@ export default function DashboardLayout({ title, headerActions = null, children 
           { to: '/merchant/orders', label: 'Orders', icon: ClipboardList, end: false },
           { to: '/merchant/products', label: 'Products', icon: Package, end: false },
           { to: '/merchant/domain', label: 'Custom Domain', icon: Globe, end: false },
+          { to: '/merchant/billing', label: 'Billing & Subscription', icon: CreditCard, end: false },
           { to: '/merchant/settings', label: 'Store Settings', icon: Settings, end: false }
         ]
       };

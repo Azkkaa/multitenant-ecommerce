@@ -10,7 +10,8 @@ import {
   Check,
   ShieldCheck,
   AlertTriangle,
-  ArrowRight
+  ArrowRight,
+  CreditCard
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.jsx';
 import DashboardLayout from '../../components/DashboardLayout.jsx';
@@ -86,6 +87,57 @@ export default function MerchantDashboard() {
 
   return (
     <DashboardLayout title="Storefront Overview" headerActions={headerActions}>
+      {/* Inactive Store Activation Banner */}
+      {subscriptionStatus !== 'active' && (
+        <section
+          role="alert"
+          className={`rounded-2xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs ${
+            subscriptionStatus === 'suspended'
+              ? 'bg-rose-50 border-rose-200 text-rose-950'
+              : 'bg-amber-50 border-amber-200 text-amber-950'
+          }`}
+        >
+          <div className="flex items-start gap-3.5">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                subscriptionStatus === 'suspended'
+                  ? 'bg-rose-100 text-rose-700'
+                  : 'bg-amber-100 text-amber-700'
+              }`}
+            >
+              <AlertTriangle className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold">
+                {subscriptionStatus === 'suspended'
+                  ? 'Storefront Ditangguhkan'
+                  : 'Toko Anda Belum Aktif'}
+              </h2>
+              <p
+                className={`mt-0.5 text-xs sm:text-sm ${
+                  subscriptionStatus === 'suspended' ? 'text-rose-800' : 'text-amber-900'
+                }`}
+              >
+                {subscriptionStatus === 'suspended'
+                  ? 'Storefront Anda saat ini ditangguhkan oleh admin platform.'
+                  : 'Toko Anda belum aktif. Pilih paket langganan dan selesaikan pembayaran untuk mengaktifkan storefront Anda.'}
+              </p>
+            </div>
+          </div>
+
+          {subscriptionStatus !== 'suspended' && (
+            <Link
+              to="/merchant/billing"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors shadow-xs flex-shrink-0"
+            >
+              <CreditCard className="w-4 h-4" />
+              <span>Aktifkan Sekarang</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          )}
+        </section>
+      )}
+
       {/* Store Identity & Subscription Banner */}
       <section className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

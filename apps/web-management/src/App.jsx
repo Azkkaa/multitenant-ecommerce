@@ -9,6 +9,7 @@ import MerchantDashboard from './pages/merchant/MerchantDashboard.jsx';
 import Orders from './pages/merchant/Orders.jsx';
 import Products from './pages/merchant/Products.jsx';
 import CustomDomain from './pages/merchant/CustomDomain.jsx';
+import MerchantBilling from './pages/merchant/MerchantBilling.jsx';
 import StoreSettings from './pages/merchant/StoreSettings.jsx';
 import AdminDashboard from './pages/admin/AdminDashboard.jsx';
 import AdminStores from './pages/admin/AdminStores.jsx';
@@ -77,6 +78,14 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['merchant']}>
                 <CustomDomain />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/merchant/billing"
+            element={
+              <ProtectedRoute allowedRoles={['merchant']}>
+                <MerchantBilling />
               </ProtectedRoute>
             }
           />
