@@ -5,9 +5,10 @@ const SANDBOX_SNAP_URL = 'https://app.sandbox.midtrans.com/snap/v1/transactions'
 const PRODUCTION_SNAP_URL = 'https://app.midtrans.com/snap/v1/transactions';
 
 const ENABLED_PAYMENTS_MAP = {
-  QRIS: ['other_qris', 'gopay'],
+  QRIS: ['other_qris'],
+  EWALLET: ['gopay', 'shopeepay'],
   BANK_TRANSFER: ['bca_va', 'bni_va', 'bri_va', 'permata_va', 'echannel'],
-  ALL: ['other_qris', 'gopay', 'bca_va', 'bni_va', 'bri_va', 'permata_va', 'echannel']
+  ALL: ['other_qris', 'gopay', 'shopeepay', 'bca_va', 'bni_va', 'bri_va', 'permata_va', 'echannel']
 };
 
 function getServerKey() {
@@ -40,7 +41,7 @@ export function getMidtransClientKey() {
 }
 
 /**
- * Creates a Midtrans Snap transaction for QRIS, BANK_TRANSFER, or ALL supported methods.
+ * Creates a Midtrans Snap transaction for QRIS, EWALLET, BANK_TRANSFER, or ALL supported methods.
  *
  * @param {{
  *   orderCode: string,
@@ -48,7 +49,7 @@ export function getMidtransClientKey() {
  *   customerName: string,
  *   customerPhone: string,
  *   customerEmail?: string,
- *   paymentMethod?: 'QRIS' | 'BANK_TRANSFER' | 'ALL'
+ *   paymentMethod?: 'QRIS' | 'EWALLET' | 'BANK_TRANSFER' | 'ALL'
  * }} params
  * @returns {Promise<{ snapToken: string, snapRedirectUrl: string }>}
  */

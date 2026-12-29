@@ -108,71 +108,86 @@ export default function CartDrawer() {
             </div>
           ) : (
             <div className="space-y-4 divide-y divide-[var(--border-tint)]">
-              {items.map((item) => (
-                <div key={item.id} className="pt-4 first:pt-0 flex gap-3.5 items-start">
-                  {/* Thumbnail */}
-                  <img
-                    src={item.imageUrl}
-                    alt={item.name}
-                    className="w-18 h-18 sm:w-20 sm:h-20 rounded-xl object-cover border border-[var(--border-tint)] bg-slate-50 flex-shrink-0"
-                  />
+              {items.map((item) => {
+                const maxStock =
+                  typeof item.stock === 'number' ? Math.max(0, item.stock) : Infinity;
+                const atMaxStock = item.quantity >= maxStock;
 
-                  {/* Details */}
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-2">
-                      <Link
-                        to={`/product/${item.id}`}
-                        onClick={closeCart}
-                        className="text-sm font-semibold text-slate-900 hover:text-[var(--color-primary)] transition-colors line-clamp-1"
-                      >
-                        {item.name}
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => removeFromCart(item.id)}
-                        className="text-slate-400 hover:text-rose-600 transition-colors p-1"
-                        title="Remove item"
-                        aria-label={`Remove ${item.name} from cart`}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
+                return (
+                  <div key={item.id} className="pt-4 first:pt-0 flex gap-3.5 items-start">
+                    {/* Thumbnail */}
+                    <img
+                      src={item.imageUrl}
+                      alt={item.name}
+                      className="w-18 h-18 sm:w-20 sm:h-20 rounded-xl object-cover border border-[var(--border-tint)] bg-slate-50 flex-shrink-0"
+                    />
 
-                    <div className="mt-1 text-xs text-slate-500">
-                      {formatIDR(item.price)} each
-                    </div>
-
-                    {/* Stepper & Item Total */}
-                    <div className="mt-3 flex items-center justify-between">
-                      <div className="inline-flex items-center border border-[var(--border-tint)] rounded-lg bg-white overflow-hidden shadow-2xs">
+                    {/* Details */}
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <Link
+                          to={`/product/${item.id}`}
+                          onClick={closeCart}
+                          className="text-sm font-semibold text-slate-900 hover:text-[var(--color-primary)] transition-colors line-clamp-1"
+                        >
+                          {item.name}
+                        </Link>
                         <button
                           type="button"
-                          onClick={() => updateQuantity(item.id, -1)}
-                          className="p-1.5 text-slate-500 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] transition-colors"
-                          aria-label="Decrease quantity"
+                          onClick={() => removeFromCart(item.id)}
+                          className="text-slate-400 hover:text-rose-600 transition-colors p-1"
+                          title="Remove item"
+                          aria-label={`Remove ${item.name} from cart`}
                         >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="px-3 text-xs font-bold text-slate-800 min-w-8 text-center">
-                          {item.quantity}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => updateQuantity(item.id, 1)}
-                          className="p-1.5 text-slate-500 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] transition-colors"
-                          aria-label="Increase quantity"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </div>
 
-                      <span className="text-sm font-bold text-slate-900">
-                        {formatIDR(item.price * item.quantity)}
-                      </span>
+                      <div className="mt-1 text-xs text-slate-500">
+                        {formatIDR(item.price)} each
+                      </div>
+
+                      {/* Stepper & Item Total */}
+                      <div className="mt-3 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className="inline-flex items-center border border-[var(--border-tint)] rounded-lg bg-white overflow-hidden shadow-2xs">
+                            <button
+                              type="button"
+                              onClick={() => updateQuantity(item.id, -1)}
+                              className="p-1.5 text-slate-500 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] transition-colors"
+                              aria-label="Decrease quantity"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="px-3 text-xs font-bold text-slate-800 min-w-8 text-center">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={atMaxStock}
+                              onClick={() => updateQuantity(item.id, 1)}
+                              className="p-1.5 text-slate-500 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                              aria-label="Increase quantity"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {atMaxStock && (
+                            <span className="text-[11px] font-semibold text-amber-700">
+                              Maks. stok
+                            </span>
+                          )}
+                        </div>
+
+                        <span className="text-sm font-bold text-slate-900">
+                          {formatIDR(item.price * item.quantity)}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

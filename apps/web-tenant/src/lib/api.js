@@ -76,8 +76,9 @@ export function clearStoredSession(tenantId = activeTenantId) {
 }
 
 /**
- * Resolve active tenant domain for X-Tenant-Domain header.
- * Allows ?tenant= query override strictly in development mode.
+ * Resolve active tenant domain.
+ * Allows ?tenant= query override strictly in development mode (import.meta.env.DEV).
+ * In production builds, completely ignores query params and relies solely on window.location.host.
  *
  * @returns {string} Sanitized hostname
  */
@@ -86,24 +87,26 @@ export function getActiveTenantDomain() {
     return 'localhost';
   }
 
-  if (import.meta.env.DEV && window.location.search) {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const override = params.get('tenant');
-      if (override && override.trim()) {
-        return override.split(':')[0].trim().toLowerCase();
+  if (import.meta.env.DEV) {
+    if (window.location.search) {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const override = params.get('tenant');
+        if (override && override.trim()) {
+          return override.split(':')[0].trim().toLowerCase();
+        }
+      } catch {
+        // Fallback to window.location.host
       }
-    } catch {
-      // Fallback to window.location.hostname
     }
   }
 
-  return window.location.hostname.split(':')[0].trim().toLowerCase();
+  return (window.location.host || window.location.hostname || '').split(':')[0].trim().toLowerCase();
 }
 
 /**
  * Reusable fetch wrapper targeting VITE_API_URL.
- * Automatically injects X-Tenant-Domain and optional Authorization Bearer header,
+ * Injects X-Tenant-Domain strictly in development mode and optional Authorization Bearer header,
  * and parses structured backend errors.
  *
  * @param {string} endpoint - API path starting with '/' (e.g. '/api/storefront/config')
@@ -114,7 +117,6 @@ export async function apiRequest(endpoint, options = {}) {
   const { accessToken, skipAuth = false, ...fetchOptions } = options;
   const baseUrl = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
   const url = `${baseUrl}${endpoint}`;
-  const tenantDomain = getActiveTenantDomain();
 
   const customHeaders = fetchOptions.headers || {};
   const hasExplicitAuth = Object.keys(customHeaders).some(
@@ -129,8 +131,12 @@ export async function apiRequest(endpoint, options = {}) {
     }
   }
 
+  const devTenantHeader = import.meta.env.DEV
+    ? { 'X-Tenant-Domain': getActiveTenantDomain() }
+    : {};
+
   const headers = {
-    'X-Tenant-Domain': tenantDomain,
+    ...devTenantHeader,
     ...authHeader,
     ...(fetchOptions.body && !(fetchOptions.body instanceof FormData)
       ? { 'Content-Type': 'application/json' }

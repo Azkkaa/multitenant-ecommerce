@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ShoppingBag, Store, LogIn, LogOut, Package } from 'lucide-react';
+import { ShoppingBag, Store, LogIn, LogOut, Package, Search } from 'lucide-react';
 import { useTenant } from '../context/TenantContext.jsx';
 import { useCart } from '../context/CartContext.jsx';
 import { useCustomerAuth } from '../context/CustomerAuthContext.jsx';
+import { getGuestOrderCodes } from '../lib/guestOrders.js';
 
 function getInitials(name, email) {
   const source = (name || email || 'U').trim();
@@ -18,6 +19,17 @@ export default function Navbar() {
   const { tenant } = useTenant();
   const { totalItems, openCart } = useCart();
   const { customer, authLoading, logout } = useCustomerAuth();
+  const [guestOrderCount, setGuestOrderCount] = useState(() => getGuestOrderCodes().length);
+
+  useEffect(() => {
+    const syncGuestOrders = () => setGuestOrderCount(getGuestOrderCodes().length);
+    window.addEventListener('guest-orders-updated', syncGuestOrders);
+    window.addEventListener('storage', syncGuestOrders);
+    return () => {
+      window.removeEventListener('guest-orders-updated', syncGuestOrders);
+      window.removeEventListener('storage', syncGuestOrders);
+    };
+  }, []);
 
   if (!tenant) {
     return null;
@@ -66,6 +78,14 @@ export default function Navbar() {
                 Catalog
               </Link>
 
+              <Link
+                to="/track"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-[var(--color-primary)] hover:bg-[var(--surface-tint)] transition-colors"
+              >
+                <Search className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                <span className="hidden sm:inline">Lacak Pesanan</span>
+              </Link>
+
               {!authLoading &&
                 (customer ? (
                   <>
@@ -111,13 +131,25 @@ export default function Navbar() {
                     </button>
                   </>
                 ) : (
-                  <Link
-                    to="/login"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 bg-white border border-[var(--border-tint)] hover:bg-[var(--surface-tint)] hover:text-[var(--color-primary)] transition-colors shadow-2xs"
-                  >
-                    <LogIn className="w-3.5 h-3.5 text-[var(--color-primary)]" />
-                    <span>Sign In</span>
-                  </Link>
+                  <>
+                    {guestOrderCount > 0 && (
+                      <Link
+                        to="/orders"
+                        className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-[var(--color-primary)] hover:bg-[var(--surface-tint)] transition-colors"
+                      >
+                        <Package className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                        <span className="hidden sm:inline">Orders ({guestOrderCount})</span>
+                      </Link>
+                    )}
+
+                    <Link
+                      to="/login"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 bg-white border border-[var(--border-tint)] hover:bg-[var(--surface-tint)] hover:text-[var(--color-primary)] transition-colors shadow-2xs"
+                    >
+                      <LogIn className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                      <span>Sign In</span>
+                    </Link>
+                  </>
                 ))}
 
               {/* Tinted Pill Cart Button */}

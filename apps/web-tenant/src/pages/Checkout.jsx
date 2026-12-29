@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ShieldCheck,
@@ -11,16 +11,17 @@ import {
   ExternalLink,
   MessageSquare,
   AlertCircle,
+  AlertTriangle,
   Package,
   QrCode,
+  Wallet,
   Landmark,
-  Banknote,
   CreditCard,
   Lock,
   LogIn,
-  ShieldAlert,
   Clock,
-  RefreshCw
+  RefreshCw,
+  Search
 } from 'lucide-react';
 import { useTenant } from '../context/TenantContext.jsx';
 import { useCart } from '../context/CartContext.jsx';
@@ -28,32 +29,26 @@ import { useCustomerAuth } from '../context/CustomerAuthContext.jsx';
 import { formatIDR } from '../lib/format.js';
 import { apiRequest } from '../lib/api.js';
 import { loadMidtransSnap } from '../lib/midtrans.js';
-
-const COURIER_OPTIONS = [
-  { id: 'JNE', name: 'JNE Regular', est: '2 - 3 Days', rate: 18000 },
-  { id: 'JNT', name: 'J&T Express', est: '1 - 2 Days', rate: 19000 },
-  { id: 'SICEPAT', name: 'SiCepat REG', est: '1 - 2 Days', rate: 17000 },
-  { id: 'INSTANT', name: 'Instant Delivery (Gojek/Grab)', est: '3 - 5 Hours', rate: 35000 }
-];
+import { addGuestOrderCode } from '../lib/guestOrders.js';
 
 const PAYMENT_METHODS = [
   {
     id: 'QRIS',
     label: 'QRIS',
-    description: 'Instant QR payment',
+    description: 'Scan QR dari semua aplikasi bank & e-wallet',
     icon: QrCode
   },
   {
-    id: 'BANK_TRANSFER',
-    label: 'Bank Transfer',
-    description: 'Manual / Virtual Account bank transfer',
-    icon: Landmark
+    id: 'EWALLET',
+    label: 'E-Wallet',
+    description: 'GoPay, ShopeePay',
+    icon: Wallet
   },
   {
-    id: 'COD',
-    label: 'Cash on Delivery (COD)',
-    description: 'Pay when your order arrives',
-    icon: Banknote
+    id: 'BANK_TRANSFER',
+    label: 'Transfer Bank (Virtual Account)',
+    description: 'BCA, BNI, BRI, Mandiri, Permata',
+    icon: Landmark
   }
 ];
 
@@ -86,7 +81,6 @@ function sanitizePhoneInput(val) {
 const GUEST_MAX_TOTAL_AMOUNT = 300000;
 const GUEST_MAX_TOTAL_ITEMS = 3;
 const GUEST_AUTH_ERROR_CODES = new Set([
-  'AUTH_REQUIRED_FOR_COD',
   'GUEST_LIMIT_EXCEEDED',
   'GUEST_RATE_LIMITED'
 ]);
@@ -108,12 +102,17 @@ export default function Checkout() {
     fullName: '',
     phone: '',
     address: '',
-    courierId: 'JNE',
     paymentMethod: 'QRIS',
     notes: ''
   });
   const hasEditedNameRef = useRef(false);
   const hasEditedPhoneRef = useRef(false);
+
+  // Merchant Shipping Methods State
+  const [shippingMethods, setShippingMethods] = useState([]);
+  const [selectedShippingMethodId, setSelectedShippingMethodId] = useState('');
+  const [shippingLoading, setShippingLoading] = useState(true);
+  const [shippingError, setShippingError] = useState(null);
 
   const [touched, setTouched] = useState({});
   const [errors, setErrors] = useState({});
@@ -125,9 +124,37 @@ export default function Checkout() {
   const [isOpeningSnap, setIsOpeningSnap] = useState(false);
   const [copiedOrderId, setCopiedOrderId] = useState(false);
 
-  const isCustomerVerified = Boolean(
-    customer && customer.emailVerified && customer.phoneVerified
-  );
+  const fetchShippingMethods = useCallback(async () => {
+    setShippingLoading(true);
+    setShippingError(null);
+
+    try {
+      const result = await apiRequest('/api/storefront/shipping-methods', {
+        method: 'GET',
+        skipAuth: true
+      });
+      const methods = Array.isArray(result?.data) ? result.data : [];
+      setShippingMethods(methods);
+      setSelectedShippingMethodId((prev) => {
+        if (prev && methods.some((m) => m.id === prev)) {
+          return prev;
+        }
+        return methods[0]?.id || '';
+      });
+    } catch (err) {
+      setShippingMethods([]);
+      setSelectedShippingMethodId('');
+      setShippingError(err?.message || 'Gagal memuat metode pengiriman.');
+    } finally {
+      setShippingLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (tenant?.tenantId) {
+      fetchShippingMethods();
+    }
+  }, [tenant?.tenantId, fetchShippingMethods]);
 
   // Pre-fill full name from authenticated customer profile if user hasn't typed a custom value
   useEffect(() => {
@@ -147,19 +174,11 @@ export default function Checkout() {
     }
   }, [customer?.phoneVerified, customer?.phone]);
 
-  // Reset COD selection if customer is signed out or not fully verified
-  useEffect(() => {
-    if (!isCustomerVerified && formData.paymentMethod === 'COD') {
-      setFormData((prev) => ({ ...prev, paymentMethod: 'QRIS' }));
-    }
-  }, [isCustomerVerified, formData.paymentMethod]);
-
-  if (!tenant) return null;
-
-  // Selected courier calculation
-  const selectedCourier =
-    COURIER_OPTIONS.find((c) => c.id === formData.courierId) || COURIER_OPTIONS[0];
-  const shippingCost = items.length > 0 ? selectedCourier.rate : 0;
+  // Selected shipping method calculation
+  const selectedShippingMethod =
+    shippingMethods.find((m) => m.id === selectedShippingMethodId) || null;
+  const shippingCost =
+    items.length > 0 && selectedShippingMethod ? Number(selectedShippingMethod.cost) || 0 : 0;
   const grandTotal = subtotal + shippingCost;
 
   // Field-level validation
@@ -204,6 +223,8 @@ export default function Checkout() {
     const addressErr = validateField('address', formData.address);
     return !nameErr && !phoneErr && !addressErr;
   }, [formData.fullName, formData.phone, formData.address]);
+
+  if (!tenant) return null;
 
   // Handle Input Changes with live sanitization
   const handleChange = (e) => {
@@ -273,7 +294,7 @@ export default function Checkout() {
     const phoneErr = validateField('phone', formData.phone);
     const addressErr = validateField('address', formData.address);
 
-    if (nameErr || phoneErr || addressErr || items.length === 0) {
+    if (nameErr || phoneErr || addressErr || items.length === 0 || !selectedShippingMethod) {
       setErrors({ fullName: nameErr, phone: phoneErr, address: addressErr });
       return;
     }
@@ -289,7 +310,7 @@ export default function Checkout() {
       customerName: sanitizedCustomer.fullName,
       customerWhatsapp: sanitizedCustomer.phone,
       shippingAddress: sanitizedCustomer.address,
-      courier: selectedCourier.id,
+      shippingMethodId: selectedShippingMethodId,
       paymentMethod: formData.paymentMethod,
       items: items.map((item) => ({
         productId: item.id,
@@ -316,7 +337,7 @@ export default function Checkout() {
         orderId: result.orderCode,
         orderCode: result.orderCode,
         status: result.status || 'pending',
-        paymentStatus: result?.paymentStatus || (resolvedPaymentMethod === 'COD' ? 'unpaid' : 'pending'),
+        paymentStatus: result?.paymentStatus || 'pending',
         snapToken,
         snapRedirectUrl,
         date: new Date().toLocaleDateString('id-ID', {
@@ -327,7 +348,7 @@ export default function Checkout() {
           minute: '2-digit'
         }),
         customer: sanitizedCustomer,
-        courier: selectedCourier,
+        shippingMethod: selectedShippingMethod,
         items: [...items],
         subtotal,
         shippingCost,
@@ -336,10 +357,14 @@ export default function Checkout() {
         paymentMethod: resolvedPaymentMethod
       };
 
+      if (!customer && result?.orderCode) {
+        addGuestOrderCode(result.orderCode);
+      }
+
       setConfirmedOrder(orderReceipt);
       clearCart();
 
-      if (resolvedPaymentMethod !== 'COD' && snapToken) {
+      if (snapToken) {
         setPaymentState('pending');
         await openSnapPayment(snapToken);
       } else {
@@ -384,8 +409,7 @@ export default function Checkout() {
   // VIEW: ORDER CONFIRMED / PAYMENT RECEIPT VIEW
   // ==========================================
   if (confirmedOrder) {
-    const isSnapOrder =
-      confirmedOrder.paymentMethod !== 'COD' && Boolean(confirmedOrder.snapToken);
+    const isSnapOrder = Boolean(confirmedOrder.snapToken);
 
     const whatsappMessage = encodeURIComponent(
       `Halo ${tenant.storeName}, saya telah membuat pesanan dengan nomor ${confirmedOrder.orderId} senilai ${formatIDR(
@@ -450,6 +474,39 @@ export default function Checkout() {
           </div>
 
           <div className="p-6 sm:p-8 space-y-8">
+            {/* Temporary Guest Order Storage Warning */}
+            {!customer && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-200 bg-amber-50 p-4 sm:p-5 text-amber-950 space-y-3"
+              >
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                  <p className="text-xs sm:text-sm font-medium leading-relaxed text-amber-900">
+                    Pesanan ini hanya disimpan sementara di browser Anda. Login atau daftar akun
+                    sekarang agar riwayat pesanan tersimpan permanen dan tidak hilang.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pl-8">
+                  <Link
+                    to="/login"
+                    state={{ from: '/orders' }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-[var(--color-primary)] hover:brightness-95 transition-all shadow-xs"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Login</span>
+                  </Link>
+                  <Link
+                    to="/register"
+                    state={{ from: '/orders' }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-amber-950 bg-white border border-amber-300 hover:bg-amber-100/70 transition-colors"
+                  >
+                    <span>Daftar Akun</span>
+                  </Link>
+                </div>
+              </div>
+            )}
+
             {/* Midtrans Snap Action Panel for Unpaid Online Orders */}
             {isSnapOrder && paymentState !== 'submitted' && (
               <div
@@ -540,28 +597,48 @@ export default function Checkout() {
             <div className="flex flex-col sm:flex-row items-center justify-between gap-4 p-4 rounded-xl bg-[var(--surface-page)] border border-[var(--border-tint)]">
               <div>
                 <span className="text-xs font-medium text-slate-400 block">Order Code</span>
-                <span className="text-lg font-mono font-bold text-slate-900">
-                  {confirmedOrder.orderId}
-                </span>
+                {!customer ? (
+                  <Link
+                    to={`/track/${encodeURIComponent(confirmedOrder.orderId)}`}
+                    className="text-lg font-mono font-bold text-slate-900 hover:text-[var(--color-primary)] hover:underline transition-colors"
+                  >
+                    {confirmedOrder.orderId}
+                  </Link>
+                ) : (
+                  <span className="text-lg font-mono font-bold text-slate-900">
+                    {confirmedOrder.orderId}
+                  </span>
+                )}
                 <span className="text-xs text-slate-500 block mt-0.5">{confirmedOrder.date}</span>
               </div>
-              <button
-                type="button"
-                onClick={handleCopyOrderId}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white border border-[var(--border-tint)] text-slate-700 hover:bg-[var(--surface-tint)] active:scale-95 transition-all shadow-2xs"
-              >
-                {copiedOrderId ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Copied!</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>Copy Order Code</span>
-                  </>
+              <div className="flex flex-wrap items-center gap-2">
+                {!customer && (
+                  <Link
+                    to={`/track/${encodeURIComponent(confirmedOrder.orderId)}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-[var(--surface-tint)] border border-[var(--border-tint)] text-[var(--color-primary)] hover:bg-[var(--surface-tint-strong)] transition-colors shadow-2xs"
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                    <span>Lacak Pesanan</span>
+                  </Link>
                 )}
-              </button>
+                <button
+                  type="button"
+                  onClick={handleCopyOrderId}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold bg-white border border-[var(--border-tint)] text-slate-700 hover:bg-[var(--surface-tint)] active:scale-95 transition-all shadow-2xs"
+                >
+                  {copiedOrderId ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy Order Code</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Customer & Shipping Summary */}
@@ -591,11 +668,13 @@ export default function Checkout() {
                 <div className="text-sm text-slate-800 space-y-2">
                   <div className="p-3 rounded-lg bg-[var(--surface-page)] border border-[var(--border-tint)] text-xs">
                     <span className="font-semibold block text-slate-900">
-                      {confirmedOrder.courier.name}
+                      {confirmedOrder.shippingMethod?.name || 'Pengiriman'}
                     </span>
-                    <span className="text-slate-500 block">
-                      Estimated Arrival: {confirmedOrder.courier.est}
-                    </span>
+                    {confirmedOrder.shippingMethod?.estimated_days && (
+                      <span className="text-slate-500 block">
+                        Estimasi: {confirmedOrder.shippingMethod.estimated_days}
+                      </span>
+                    )}
                   </div>
                   <div className="p-3 rounded-lg bg-[var(--surface-page)] border border-[var(--border-tint)] text-xs">
                     <span className="font-semibold block text-slate-900 mb-1.5">Payment Method</span>
@@ -642,8 +721,14 @@ export default function Checkout() {
                     <span>{formatIDR(confirmedOrder.subtotal)}</span>
                   </div>
                   <div className="flex justify-between text-slate-600">
-                    <span>Shipping Fee ({confirmedOrder.courier.name})</span>
-                    <span>{formatIDR(confirmedOrder.shippingCost)}</span>
+                    <span>
+                      Shipping Fee ({confirmedOrder.shippingMethod?.name || 'Pengiriman'})
+                    </span>
+                    <span>
+                      {Number(confirmedOrder.shippingCost) === 0
+                        ? 'Gratis'
+                        : formatIDR(confirmedOrder.shippingCost)}
+                    </span>
                   </div>
                   <div className="flex justify-between text-sm font-extrabold text-slate-900 pt-2 border-t border-[var(--border-tint)]">
                     <span>Total Amount</span>
@@ -666,15 +751,13 @@ export default function Checkout() {
                 <ExternalLink className="w-3.5 h-3.5 opacity-70" />
               </a>
 
-              {customer && (
-                <Link
-                  to="/orders"
-                  className="w-full sm:flex-1 py-3 px-4 rounded-xl text-xs font-bold text-white bg-[var(--color-primary)] hover:brightness-95 transition-all flex items-center justify-center gap-2 shadow-sm"
-                >
-                  <Package className="w-4 h-4" />
-                  <span>View My Orders</span>
-                </Link>
-              )}
+              <Link
+                to="/orders"
+                className="w-full sm:flex-1 py-3 px-4 rounded-xl text-xs font-bold text-white bg-[var(--color-primary)] hover:brightness-95 transition-all flex items-center justify-center gap-2 shadow-sm"
+              >
+                <Package className="w-4 h-4" />
+                <span>{customer ? 'View My Orders' : 'View Temporary Orders'}</span>
+              </Link>
 
               <Link
                 to="/"
@@ -717,23 +800,19 @@ export default function Checkout() {
     );
   }
 
-  // Guest & COD verification restriction checks
+  // Guest order cap check
   const isGuest = !customer;
   const isGuestLimitExceeded =
     isGuest && (grandTotal > GUEST_MAX_TOTAL_AMOUNT || totalItems > GUEST_MAX_TOTAL_ITEMS);
-  const isCodLockedSelected = formData.paymentMethod === 'COD' && !isCustomerVerified;
-
-  const missingCodVerifications = [];
-  if (customer && !customer.emailVerified) missingCodVerifications.push('Email');
-  if (customer && !customer.phoneVerified) missingCodVerifications.push('WhatsApp number');
 
   // Submit button active condition
   const canSubmit =
     !isSubmitting &&
+    !shippingLoading &&
     items.length > 0 &&
     isFormValid &&
     !isGuestLimitExceeded &&
-    !isCodLockedSelected;
+    Boolean(selectedShippingMethod);
 
   // ==========================================
   // VIEW: TWO-COLUMN CHECKOUT FORM & SUMMARY
@@ -808,16 +887,6 @@ export default function Checkout() {
             >
               <LogIn className="w-3.5 h-3.5" />
               <span>Sign In</span>
-            </Link>
-          )}
-          {submitError.code === 'VERIFICATION_REQUIRED_FOR_COD' && (
-            <Link
-              to="/profile"
-              state={{ from: '/checkout' }}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-[var(--color-primary)] hover:brightness-95 transition-all shadow-xs flex-shrink-0"
-            >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              <span>Go to Profile to Verify</span>
             </Link>
           )}
         </div>
@@ -937,50 +1006,111 @@ export default function Checkout() {
               </div>
             </div>
 
-            {/* Delivery Courier Selector */}
+            {/* Custom Merchant Shipping Method Selector */}
             <div className="bg-white rounded-2xl border border-[var(--border-tint)] p-6 shadow-xs">
               <h2 className="text-base font-bold text-slate-900 mb-4 flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-[var(--color-primary)] text-white text-xs flex items-center justify-center font-bold shadow-2xs">
                   3
                 </span>
-                <span>Shipping Courier</span>
+                <span>Shipping Method</span>
               </h2>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {COURIER_OPTIONS.map((courier) => {
-                  const isSelected = formData.courierId === courier.id;
-                  return (
-                    <label
-                      key={courier.id}
-                      className={`relative flex items-center justify-between p-3.5 rounded-xl border cursor-pointer transition-all ${
-                        isSelected
-                          ? 'border-[var(--color-primary)] bg-[var(--surface-tint)] ring-1 ring-[var(--color-primary)]'
-                          : 'border-[var(--border-tint)] hover:border-slate-300 bg-white'
-                      }`}
+              {shippingLoading ? (
+                <div className="grid grid-cols-1 gap-3 animate-pulse">
+                  {[1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-4"
                     >
-                      <div className="flex items-center gap-3">
-                        <input
-                          type="radio"
-                          name="courierId"
-                          value={courier.id}
-                          checked={isSelected}
-                          onChange={handleChange}
-                          className="w-4 h-4 text-[var(--color-primary)] focus:ring-[var(--color-primary)]"
-                        />
-                        <div>
-                          <span className="block text-xs font-bold text-slate-900">
-                            {courier.name}
-                          </span>
-                          <span className="block text-[11px] text-slate-500">{courier.est}</span>
-                        </div>
+                      <div className="space-y-2 flex-1">
+                        <div className="h-3.5 w-36 bg-slate-200 rounded" />
+                        <div className="h-3 w-52 bg-slate-100 rounded" />
                       </div>
-                      <span className="text-xs font-bold text-slate-900">
-                        {formatIDR(courier.rate)}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
+                      <div className="h-4 w-20 bg-slate-200 rounded" />
+                    </div>
+                  ))}
+                </div>
+              ) : shippingError ? (
+                <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs">
+                    <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                    <span>{shippingError}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={fetchShippingMethods}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-700 bg-white border border-rose-200 hover:bg-rose-100 transition-colors self-start sm:self-auto"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Coba Lagi</span>
+                  </button>
+                </div>
+              ) : shippingMethods.length === 0 ? (
+                <div
+                  role="alert"
+                  className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-3"
+                >
+                  <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                  <p className="text-xs sm:text-sm font-medium leading-relaxed">
+                    Toko ini belum mengatur metode pengiriman. Silakan hubungi penjual.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3">
+                  {shippingMethods.map((method) => {
+                    const isSelected = selectedShippingMethodId === method.id;
+                    const isFree = Number(method.cost) === 0;
+
+                    return (
+                      <label
+                        key={method.id}
+                        className={`relative flex items-start justify-between gap-4 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                          isSelected
+                            ? 'border-[var(--color-primary)] bg-[var(--surface-tint)] ring-1 ring-[var(--color-primary)]'
+                            : 'border-[var(--border-tint)] hover:border-slate-300 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-start gap-3 min-w-0">
+                          <input
+                            type="radio"
+                            name="shippingMethodId"
+                            value={method.id}
+                            checked={isSelected}
+                            onChange={(e) => {
+                              setSelectedShippingMethodId(e.target.value);
+                              if (submitError) setSubmitError(null);
+                            }}
+                            className="mt-0.5 w-4 h-4 accent-[var(--color-primary)] focus:ring-[var(--color-primary)] flex-shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <span className="block text-xs font-bold text-slate-900">
+                              {method.name}
+                            </span>
+                            {method.estimated_days && (
+                              <span className="block text-[11px] font-medium text-slate-600 mt-0.5">
+                                Estimasi: {method.estimated_days}
+                              </span>
+                            )}
+                            {method.description && (
+                              <span className="block text-[11px] text-slate-500 mt-0.5 leading-relaxed">
+                                {method.description}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <span
+                          className={`text-xs font-bold flex-shrink-0 ${
+                            isFree ? 'text-emerald-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {isFree ? 'Gratis' : formatIDR(method.cost)}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Payment Method Selector */}
@@ -994,109 +1124,52 @@ export default function Checkout() {
 
               <div className="grid grid-cols-1 gap-3">
                 {PAYMENT_METHODS.map((method) => {
-                  const isLockedForGuest = method.id === 'COD' && isGuest;
-                  const isLockedForVerification =
-                    method.id === 'COD' && !isGuest && !isCustomerVerified;
-                  const isLocked = isLockedForGuest || isLockedForVerification;
-                  const isSelected = formData.paymentMethod === method.id && !isLocked;
+                  const isSelected = formData.paymentMethod === method.id;
                   const Icon = method.icon;
 
                   return (
-                    <div key={method.id}>
-                      <label
-                        className={`relative flex items-center justify-between gap-3 p-3.5 rounded-xl border transition-all ${
-                          isLocked
-                            ? 'border-slate-200 bg-slate-50/80 opacity-80 cursor-not-allowed'
-                            : isSelected
-                            ? 'border-[var(--color-primary)] bg-[var(--surface-tint)] ring-1 ring-[var(--color-primary)] cursor-pointer'
-                            : 'border-[var(--border-tint)] hover:border-slate-300 bg-white cursor-pointer'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <input
-                            type="radio"
-                            name="paymentMethod"
-                            value={method.id}
-                            checked={isSelected}
-                            disabled={isLocked}
-                            onChange={handleChange}
-                            className="w-4 h-4 accent-[var(--color-primary)] focus:ring-[var(--color-primary)] disabled:cursor-not-allowed"
-                          />
-                          <div
-                            className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 border transition-colors ${
-                              isLocked
-                                ? 'bg-slate-100 text-slate-400 border-slate-200'
-                                : isSelected
-                                ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
-                                : 'bg-[var(--surface-tint)] text-[var(--color-primary)] border-[var(--border-tint)]'
-                            }`}
-                          >
-                            <Icon className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <span
-                              className={`block text-xs font-bold ${
-                                isLocked ? 'text-slate-500' : 'text-slate-900'
-                              }`}
-                            >
-                              {method.label}
-                            </span>
-                            <span className="block text-[11px] text-slate-500">
-                              {method.description}
-                            </span>
-                          </div>
+                    <label
+                      key={method.id}
+                      className={`relative flex items-center justify-between gap-3 p-3.5 rounded-xl border cursor-pointer transition-all ${
+                        isSelected
+                          ? 'border-[var(--color-primary)] bg-[var(--surface-tint)] ring-1 ring-[var(--color-primary)]'
+                          : 'border-[var(--border-tint)] hover:border-slate-300 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="radio"
+                          name="paymentMethod"
+                          value={method.id}
+                          checked={isSelected}
+                          onChange={handleChange}
+                          className="w-4 h-4 accent-[var(--color-primary)] focus:ring-[var(--color-primary)]"
+                        />
+                        <div
+                          className={`w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0 border transition-colors ${
+                            isSelected
+                              ? 'bg-[var(--color-primary)] text-white border-[var(--color-primary)]'
+                              : 'bg-[var(--surface-tint)] text-[var(--color-primary)] border-[var(--border-tint)]'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4" />
                         </div>
-
-                        {isLockedForGuest ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-slate-200/80 text-slate-600 flex-shrink-0">
-                            <Lock className="w-3 h-3" />
-                            <span>Sign in required</span>
+                        <div className="min-w-0">
+                          <span className="block text-xs font-bold text-slate-900">
+                            {method.label}
                           </span>
-                        ) : isLockedForVerification ? (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 flex-shrink-0">
-                            <ShieldAlert className="w-3 h-3 text-amber-600" />
-                            <span>Verification required</span>
+                          <span className="block text-[11px] text-slate-500">
+                            {method.description}
                           </span>
-                        ) : (
-                          isSelected && (
-                            <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[var(--surface-tint-strong)] text-[var(--color-primary)] border border-[var(--border-tint)] flex-shrink-0">
-                              Selected
-                            </span>
-                          )
-                        )}
-                      </label>
-
-                      {isLockedForGuest && (
-                        <div className="mt-1.5 pl-2 flex items-center gap-1.5 text-[11px] text-slate-500">
-                          <span>Want to pay on delivery?</span>
-                          <Link
-                            to="/login"
-                            state={{ from: '/checkout' }}
-                            className="inline-flex items-center gap-1 font-bold text-[var(--color-primary)] hover:underline"
-                          >
-                            <LogIn className="w-3 h-3" />
-                            <span>Sign In to unlock COD</span>
-                          </Link>
                         </div>
+                      </div>
+
+                      {isSelected && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[var(--surface-tint-strong)] text-[var(--color-primary)] border border-[var(--border-tint)] flex-shrink-0">
+                          Selected
+                        </span>
                       )}
-
-                      {isLockedForVerification && (
-                        <div className="mt-1.5 pl-2 flex flex-wrap items-center gap-1.5 text-[11px] text-amber-800">
-                          <span>
-                            Verify your {missingCodVerifications.join(' and ')} in your profile to
-                            unlock COD.
-                          </span>
-                          <Link
-                            to="/profile"
-                            state={{ from: '/checkout' }}
-                            className="inline-flex items-center gap-1 font-bold text-[var(--color-primary)] hover:underline"
-                          >
-                            <ShieldAlert className="w-3 h-3" />
-                            <span>Verify Now</span>
-                          </Link>
-                        </div>
-                      )}
-                    </div>
+                    </label>
                   );
                 })}
               </div>
@@ -1147,9 +1220,24 @@ export default function Checkout() {
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>
-                    Shipping <span className="text-slate-400 font-mono">({selectedCourier.name})</span>
+                    Shipping{' '}
+                    {selectedShippingMethod && (
+                      <span className="text-slate-400">({selectedShippingMethod.name})</span>
+                    )}
                   </span>
-                  <span className="font-semibold text-slate-800">{formatIDR(shippingCost)}</span>
+                  <span
+                    className={`font-semibold ${
+                      selectedShippingMethod && shippingCost === 0
+                        ? 'text-emerald-700'
+                        : 'text-slate-800'
+                    }`}
+                  >
+                    {selectedShippingMethod
+                      ? shippingCost === 0
+                        ? 'Gratis'
+                        : formatIDR(shippingCost)
+                      : '—'}
+                  </span>
                 </div>
                 <div className="flex justify-between text-base font-extrabold text-slate-900 pt-3 border-t border-[var(--border-tint)]">
                   <span>Grand Total</span>

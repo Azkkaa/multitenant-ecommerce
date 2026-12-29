@@ -8,9 +8,11 @@ import VerifyEmail from './pages/VerifyEmail.jsx';
 import MerchantDashboard from './pages/merchant/MerchantDashboard.jsx';
 import Orders from './pages/merchant/Orders.jsx';
 import Products from './pages/merchant/Products.jsx';
+import MerchantShipping from './pages/merchant/MerchantShipping.jsx';
 import CustomDomain from './pages/merchant/CustomDomain.jsx';
 import MerchantBilling from './pages/merchant/MerchantBilling.jsx';
 import StoreSettings from './pages/merchant/StoreSettings.jsx';
+import MerchantProfile from './pages/merchant/MerchantProfile.jsx';
 import AdminDashboard from './pages/admin/AdminDashboard.jsx';
 import AdminStores from './pages/admin/AdminStores.jsx';
 import AdminPlans from './pages/admin/AdminPlans.jsx';
@@ -74,6 +76,14 @@ export default function App() {
             }
           />
           <Route
+            path="/merchant/shipping"
+            element={
+              <ProtectedRoute allowedRoles={['merchant']}>
+                <MerchantShipping />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/merchant/domain"
             element={
               <ProtectedRoute allowedRoles={['merchant']}>
@@ -94,6 +104,14 @@ export default function App() {
             element={
               <ProtectedRoute allowedRoles={['merchant']}>
                 <StoreSettings />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/merchant/profile"
+            element={
+              <ProtectedRoute allowedRoles={['merchant']}>
+                <MerchantProfile />
               </ProtectedRoute>
             }
           />

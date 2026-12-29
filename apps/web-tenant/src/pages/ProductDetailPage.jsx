@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { ArrowLeft, Star, ShoppingCart, Check, Shield, Truck, Package } from 'lucide-react';
 import { useTenant } from '../context/TenantContext.jsx';
@@ -8,13 +8,25 @@ import { formatIDR } from '../lib/format.js';
 export default function ProductDetailPage() {
   const { id } = useParams();
   const { tenant } = useTenant();
-  const { addToCart } = useCart();
+  const { items, addToCart } = useCart();
   const [quantity, setQuantity] = useState(1);
   const [added, setAdded] = useState(false);
 
-  if (!tenant) return null;
+  const product = tenant?.products?.find((p) => p.id === id) || null;
+  const stock = Number(product?.stock ?? 0);
+  const isOutOfStock = stock <= 0 || product?.inStock === false;
+  const isLowStock = !isOutOfStock && stock <= 5;
+  const inCartQty = items.find((item) => item.id === product?.id)?.quantity || 0;
+  const remainingAddable = Math.max(0, stock - inCartQty);
 
-  const product = tenant.products?.find((p) => p.id === id);
+  useEffect(() => {
+    setQuantity((prev) => {
+      if (remainingAddable <= 0) return 1;
+      return Math.min(Math.max(1, prev), remainingAddable);
+    });
+  }, [id, remainingAddable]);
+
+  if (!tenant) return null;
 
   if (!product) {
     return (
@@ -25,7 +37,7 @@ export default function ProductDetailPage() {
           </div>
           <h1 className="text-2xl font-bold text-slate-900">Product Not Found</h1>
           <p className="mt-2 text-sm text-slate-500">
-            The requested product does not exist in {tenant.storeName}'s catalog.
+            The requested product does not exist in {tenant.storeName}&apos;s catalog.
           </p>
           <div className="mt-6">
             <Link
@@ -41,8 +53,12 @@ export default function ProductDetailPage() {
     );
   }
 
+  const atMaxSelectable = isOutOfStock || quantity >= remainingAddable;
+
   const handleAdd = () => {
-    addToCart(product, quantity);
+    if (isOutOfStock || remainingAddable <= 0) return;
+    const safeQty = Math.min(quantity, remainingAddable);
+    addToCart(product, safeQty);
     setAdded(true);
     setTimeout(() => setAdded(false), 1500);
   };
@@ -68,16 +84,29 @@ export default function ProductDetailPage() {
             <img
               src={product.imageUrl}
               alt={product.name}
-              className="w-full h-full object-cover"
+              className={`w-full h-full object-cover ${
+                isOutOfStock ? 'opacity-60 grayscale-[30%]' : ''
+              }`}
             />
           ) : (
-            <div className="w-full h-full flex items-center justify-center bg-[var(--surface-tint)] text-[var(--color-primary)]">
+            <div
+              className={`w-full h-full flex items-center justify-center bg-[var(--surface-tint)] text-[var(--color-primary)] ${
+                isOutOfStock ? 'opacity-60 grayscale-[30%]' : ''
+              }`}
+            >
               <Package className="w-16 h-16 opacity-60" />
             </div>
           )}
+
           {product.category && (
             <span className="absolute top-4 left-4 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--surface-tint)] text-[var(--color-primary)] border border-[var(--border-tint)] backdrop-blur-xs shadow-2xs">
               {product.category}
+            </span>
+          )}
+
+          {isOutOfStock && (
+            <span className="absolute top-4 right-4 px-3.5 py-1.5 rounded-full text-xs font-bold bg-slate-900/85 text-white shadow-sm backdrop-blur-xs">
+              Stok Habis
             </span>
           )}
         </div>
@@ -93,7 +122,9 @@ export default function ProductDetailPage() {
                 </div>
                 <span className="text-sm font-bold text-slate-800">{product.rating}</span>
                 {product.reviewCount > 0 && (
-                  <span className="text-xs text-slate-400">({product.reviewCount} customer reviews)</span>
+                  <span className="text-xs text-slate-400">
+                    ({product.reviewCount} customer reviews)
+                  </span>
                 )}
               </div>
             )}
@@ -102,17 +133,21 @@ export default function ProductDetailPage() {
               {product.name}
             </h1>
 
-            <div className="mt-4 flex items-baseline gap-3">
+            <div className="mt-4 flex flex-wrap items-baseline gap-3">
               <span className="text-2xl sm:text-3xl font-extrabold text-slate-900">
                 {formatIDR(product.price)}
               </span>
-              {product.inStock ? (
-                <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200/50">
-                  In Stock{product.stock > 0 ? ` (${product.stock})` : ''} &bull; Ready to Ship
+              {isOutOfStock ? (
+                <span className="text-xs font-bold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200/70">
+                  Stok Habis
+                </span>
+              ) : isLowStock ? (
+                <span className="text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200">
+                  Sisa {stock}
                 </span>
               ) : (
-                <span className="text-xs font-semibold text-rose-700 bg-rose-50 px-2.5 py-1 rounded-md border border-rose-200/50">
-                  Out of Stock
+                <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200/50">
+                  In Stock ({stock}) &bull; Ready to Ship
                 </span>
               )}
             </div>
@@ -123,9 +158,7 @@ export default function ProductDetailPage() {
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">
               Description
             </h2>
-            <p className="text-slate-600 text-sm leading-relaxed">
-              {product.description}
-            </p>
+            <p className="text-slate-600 text-sm leading-relaxed">{product.description}</p>
 
             {/* Key Features */}
             {product.features && product.features.length > 0 && (
@@ -149,37 +182,47 @@ export default function ProductDetailPage() {
           <div className="pt-6">
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3.5">
               {/* Stepper */}
-              <div className="flex items-center border border-[var(--border-tint)] rounded-xl bg-white overflow-hidden w-fit shadow-2xs">
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
-                  className="px-3.5 py-2.5 text-slate-600 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] font-bold transition-colors"
-                  aria-label="Decrease quantity"
-                >
-                  -
-                </button>
-                <span className="px-4 py-2 text-sm font-bold text-slate-900 min-w-10 text-center">
-                  {quantity}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setQuantity((q) => q + 1)}
-                  className="px-3.5 py-2.5 text-slate-600 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] font-bold transition-colors"
-                  aria-label="Increase quantity"
-                >
-                  +
-                </button>
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center border border-[var(--border-tint)] rounded-xl bg-white overflow-hidden w-fit shadow-2xs">
+                  <button
+                    type="button"
+                    disabled={isOutOfStock || quantity <= 1}
+                    onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                    className="px-3.5 py-2.5 text-slate-600 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] disabled:opacity-40 disabled:cursor-not-allowed font-bold transition-colors"
+                    aria-label="Decrease quantity"
+                  >
+                    -
+                  </button>
+                  <span className="px-4 py-2 text-sm font-bold text-slate-900 min-w-10 text-center">
+                    {isOutOfStock ? 0 : quantity}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={atMaxSelectable}
+                    onClick={() => setQuantity((q) => Math.min(remainingAddable, q + 1))}
+                    className="px-3.5 py-2.5 text-slate-600 hover:bg-[var(--surface-tint)] active:bg-[var(--surface-tint-strong)] disabled:opacity-40 disabled:cursor-not-allowed font-bold transition-colors"
+                    aria-label="Increase quantity"
+                  >
+                    +
+                  </button>
+                </div>
+
+                {!isOutOfStock && atMaxSelectable && (
+                  <span className="text-xs font-semibold text-amber-700">Maks. stok</span>
+                )}
               </div>
 
               {/* Add to Cart CTA */}
               <button
                 type="button"
                 onClick={handleAdd}
-                disabled={!product.inStock}
+                disabled={isOutOfStock || remainingAddable <= 0}
                 className="flex-1 inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-bold text-white bg-[var(--color-primary)] hover:brightness-95 active:scale-[0.99] transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {!product.inStock ? (
-                  <span>Out of Stock</span>
+                {isOutOfStock ? (
+                  <span>Stok Habis</span>
+                ) : remainingAddable <= 0 ? (
+                  <span>Maks. stok di keranjang</span>
                 ) : added ? (
                   <>
                     <Check className="w-5 h-5 stroke-[2.5]" />

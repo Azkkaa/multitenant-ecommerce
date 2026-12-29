@@ -1,6 +1,6 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { Store, AlertCircle, RefreshCw } from 'lucide-react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { fetchTenantConfig } from '../lib/tenant.js';
+import StoreUnavailable from '../components/StoreUnavailable.jsx';
 
 const TenantContext = createContext(null);
 
@@ -37,39 +37,60 @@ function applyFallbackThemeTokens() {
   root.style.setProperty('--color-primary-light', '#f1f5f9');
 }
 
+function getUnavailableDocumentTitle(code) {
+  switch (code) {
+    case 'TENANT_SUSPENDED':
+      return 'Toko Sedang Ditangguhkan';
+    case 'TENANT_INACTIVE':
+      return 'Toko Belum Aktif';
+    case 'TENANT_NOT_FOUND':
+      return 'Toko Tidak Ditemukan';
+    default:
+      return 'Storefront Unavailable';
+  }
+}
+
 /**
  * Async Tenant Provider Component
  * Fetches active storefront configuration from backend API, injects dynamic CSS variables,
- * sets document title, and handles loading / Store Not Found / error states.
+ * sets document title, and renders dedicated full-page unavailable states when applicable.
  */
 export function TenantProvider({ children }) {
   const [tenant, setTenant] = useState(null);
+  const [unavailable, setUnavailable] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const loadTenant = async (signal) => {
+  const loadTenant = useCallback(async (signal) => {
     setLoading(true);
     setError(null);
+    setUnavailable(null);
 
     try {
       const resolved = await fetchTenantConfig();
       if (signal?.aborted) return;
 
-      setTenant(resolved);
-
-      if (resolved && !resolved.isNotFound) {
+      if (resolved && !resolved.isUnavailable && !resolved.isNotFound) {
+        setTenant(resolved);
         applyThemeTokens(resolved.themeColor);
         if (resolved.storeName) {
           document.title = resolved.storeName;
         }
       } else {
         applyFallbackThemeTokens();
-        document.title = 'Storefront Unavailable';
+        const code = resolved?.errorCode || 'TENANT_NOT_FOUND';
+        document.title = getUnavailableDocumentTitle(code);
+        setTenant(null);
+        setUnavailable({
+          code,
+          storeName: resolved?.storeName || null,
+          message: resolved?.message || ''
+        });
       }
     } catch (err) {
       if (signal?.aborted) return;
       applyFallbackThemeTokens();
-      document.title = 'Storefront Unavailable';
+      document.title = 'Gagal Memuat Toko';
       setTenant(null);
       setError(err?.message || 'Unable to load storefront configuration.');
     } finally {
@@ -77,7 +98,7 @@ export function TenantProvider({ children }) {
         setLoading(false);
       }
     }
-  };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -86,12 +107,13 @@ export function TenantProvider({ children }) {
     return () => {
       controller.abort();
     };
-  }, []);
+  }, [loadTenant]);
 
   const value = {
-    tenant: tenant && !tenant.isNotFound ? tenant : null,
+    tenant,
     loading,
-    error
+    error,
+    unavailable
   };
 
   const renderContent = () => {
@@ -106,41 +128,24 @@ export function TenantProvider({ children }) {
       );
     }
 
-    if (tenant?.isNotFound) {
+    if (unavailable) {
       return (
-        <div className="min-h-screen bg-slate-900 text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-slate-800/90 border border-slate-700 rounded-2xl p-8 shadow-2xl backdrop-blur text-center">
-            <div className="w-14 h-14 rounded-2xl bg-amber-500/10 text-amber-400 flex items-center justify-center mx-auto mb-5 border border-amber-500/20">
-              <Store className="w-7 h-7" />
-            </div>
-            <h1 className="text-2xl font-bold text-white">Store Not Found</h1>
-            <p className="mt-3 text-sm text-slate-300 leading-relaxed">
-              This store is currently unavailable or inactive. Please verify the URL or contact the merchant directly.
-            </p>
-          </div>
-        </div>
+        <StoreUnavailable
+          code={unavailable.code}
+          storeName={unavailable.storeName}
+          message={unavailable.message}
+          onRetry={() => loadTenant()}
+        />
       );
     }
 
     if (error) {
       return (
-        <div className="min-h-screen bg-[var(--surface-page)] flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-white border border-slate-200 rounded-2xl p-8 shadow-sm text-center">
-            <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center mx-auto mb-5 border border-rose-100">
-              <AlertCircle className="w-7 h-7" />
-            </div>
-            <h1 className="text-xl font-bold text-slate-900">Unable to Load Storefront</h1>
-            <p className="mt-2 text-sm text-slate-500 leading-relaxed">{error}</p>
-            <button
-              type="button"
-              onClick={() => loadTenant()}
-              className="mt-6 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold text-white bg-slate-800 hover:bg-slate-700 transition-colors"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Try Again</span>
-            </button>
-          </div>
-        </div>
+        <StoreUnavailable
+          code="STOREFRONT_ERROR"
+          message={error}
+          onRetry={() => loadTenant()}
+        />
       );
     }
 

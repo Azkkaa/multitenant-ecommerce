@@ -12,6 +12,7 @@ import CustomerRegister from './pages/CustomerRegister.jsx';
 import CustomerProfile from './pages/CustomerProfile.jsx';
 import VerifyEmail from './pages/VerifyEmail.jsx';
 import Orders from './pages/Orders.jsx';
+import TrackOrder from './pages/TrackOrder.jsx';
 import NotFoundPage from './pages/NotFoundPage.jsx';
 
 export default function App() {
@@ -30,6 +31,8 @@ export default function App() {
                 <Route path="profile" element={<CustomerProfile />} />
                 <Route path="verif/:uniq_code" element={<VerifyEmail />} />
                 <Route path="orders" element={<Orders />} />
+                <Route path="track" element={<TrackOrder />} />
+                <Route path="track/:orderCode" element={<TrackOrder />} />
                 <Route path="*" element={<NotFoundPage isStoreNotFound={false} />} />
               </Route>
             </Routes>

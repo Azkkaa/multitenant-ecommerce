@@ -84,11 +84,15 @@ export function CartProvider({ children }) {
         // If a product has been removed from the catalog or doesn't exist, safely omit it
         if (!catalogProduct) return null;
 
+        const maxStock =
+          typeof catalogProduct.stock === 'number' ? Math.max(0, catalogProduct.stock) : Infinity;
+        if (maxStock <= 0) return null;
+
         return {
           ...catalogProduct,
           id: catalogProduct.id,
           productId: catalogProduct.id,
-          quantity: entry.quantity,
+          quantity: Math.min(entry.quantity, maxStock),
           // Authoritative price directly from verified merchant catalog
           price: Number(catalogProduct.price) || 0
         };
@@ -145,7 +149,17 @@ export function CartProvider({ children }) {
     const catalogItem = tenant?.products?.find((p) => p.id === pid);
     if (!catalogItem) return;
 
+    const maxStock =
+      typeof catalogItem.stock === 'number' ? Math.max(0, catalogItem.stock) : Infinity;
+    if (maxStock <= 0) return;
+
     const addQty = Math.max(1, parseInt(quantity, 10) || 1);
+    const existingEntry = rawEntries.find((entry) => entry.productId === pid);
+    const currentQty = existingEntry ? existingEntry.quantity : 0;
+    const clampedTarget = Math.min(currentQty + addQty, maxStock);
+    const actualAdded = clampedTarget - currentQty;
+
+    if (actualAdded <= 0) return;
 
     setRawEntries((prev) => {
       const existingIdx = prev.findIndex((entry) => entry.productId === pid);
@@ -153,23 +167,29 @@ export function CartProvider({ children }) {
         const next = [...prev];
         next[existingIdx] = {
           productId: pid,
-          quantity: next[existingIdx].quantity + addQty
+          quantity: Math.min(next[existingIdx].quantity + addQty, maxStock)
         };
         return next;
       }
-      return [...prev, { productId: pid, quantity: addQty }];
+      return [...prev, { productId: pid, quantity: Math.min(addQty, maxStock) }];
     });
 
-    showToast(catalogItem, addQty);
+    showToast(catalogItem, actualAdded);
   };
 
   const updateQuantity = (productId, delta) => {
+    const catalogItem = tenant?.products?.find((p) => p.id === productId);
+    const maxStock =
+      typeof catalogItem?.stock === 'number' ? Math.max(0, catalogItem.stock) : Infinity;
+
     setRawEntries((prev) =>
       prev
         .map((entry) => {
           if (entry.productId === productId) {
-            const nextQty = entry.quantity + delta;
-            return nextQty > 0 ? { productId, quantity: nextQty } : null;
+            const rawNext = entry.quantity + delta;
+            if (rawNext <= 0) return null;
+            const cappedNext = delta > 0 ? Math.min(rawNext, maxStock) : rawNext;
+            return cappedNext > 0 ? { productId, quantity: cappedNext } : null;
           }
           return entry;
         })

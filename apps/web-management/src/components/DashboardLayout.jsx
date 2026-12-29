@@ -10,8 +10,10 @@ import {
   Building2,
   Package,
   ClipboardList,
+  Truck,
   Globe,
   Settings,
+  User,
   LogOut,
   Menu,
   X
@@ -55,9 +57,11 @@ export default function DashboardLayout({ title, headerActions = null, children 
           { to: '/merchant', label: 'Overview', icon: LayoutDashboard, end: true },
           { to: '/merchant/orders', label: 'Orders', icon: ClipboardList, end: false },
           { to: '/merchant/products', label: 'Products', icon: Package, end: false },
+          { to: '/merchant/shipping', label: 'Shipping', icon: Truck, end: false },
           { to: '/merchant/domain', label: 'Custom Domain', icon: Globe, end: false },
           { to: '/merchant/billing', label: 'Billing & Subscription', icon: CreditCard, end: false },
-          { to: '/merchant/settings', label: 'Store Settings', icon: Settings, end: false }
+          { to: '/merchant/settings', label: 'Store Settings', icon: Settings, end: false },
+          { to: '/merchant/profile', label: 'Profile', icon: User, end: false }
         ]
       };
 

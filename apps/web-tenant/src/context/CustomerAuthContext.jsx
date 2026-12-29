@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useTenant } from './TenantContext.jsx';
 import {
   apiRequest,
@@ -8,6 +8,7 @@ import {
   saveStoredSession,
   clearStoredSession
 } from '../lib/api.js';
+import { getGuestOrderCodes, clearGuestOrderCodes } from '../lib/guestOrders.js';
 
 const CustomerAuthContext = createContext(null);
 
@@ -21,6 +22,28 @@ export function CustomerAuthProvider({ children }) {
 
   const [customer, setCustomer] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const claimingRef = useRef(false);
+
+  const claimPendingGuestOrders = useCallback(async (accessToken) => {
+    if (!accessToken || claimingRef.current) return;
+
+    const guestOrderCodes = getGuestOrderCodes();
+    if (guestOrderCodes.length === 0) return;
+
+    claimingRef.current = true;
+    try {
+      await apiRequest('/api/storefront/orders/claim', {
+        method: 'POST',
+        accessToken,
+        body: JSON.stringify({ orderCodes: guestOrderCodes })
+      });
+      clearGuestOrderCodes();
+    } catch {
+      // Keep localStorage intact on transient/network failure so claim can retry later
+    } finally {
+      claimingRef.current = false;
+    }
+  }, []);
 
   const attemptRefreshToken = useCallback(async (targetTenantId, refreshToken) => {
     if (!targetTenantId || !refreshToken) return null;
@@ -116,6 +139,15 @@ export function CustomerAuthProvider({ children }) {
     };
   }, [tenantId, fetchCurrentProfile]);
 
+  // Safety-net auto-claim whenever customer becomes authenticated (e.g., session hydration or retry)
+  useEffect(() => {
+    if (!tenantId || !customer?.id) return;
+    const token = getStoredSession(tenantId)?.accessToken;
+    if (token) {
+      claimPendingGuestOrders(token);
+    }
+  }, [tenantId, customer?.id, claimPendingGuestOrders]);
+
   const refreshProfile = useCallback(async () => {
     if (!tenantId) return null;
     const user = await fetchCurrentProfile(tenantId);
@@ -135,10 +167,14 @@ export function CustomerAuthProvider({ children }) {
         saveStoredSession(tenantId, data.session);
       }
 
+      if (data?.session?.accessToken) {
+        await claimPendingGuestOrders(data.session.accessToken);
+      }
+
       setCustomer(data?.user || null);
       return data?.user || null;
     },
-    [tenantId]
+    [tenantId, claimPendingGuestOrders]
   );
 
   const register = useCallback(async (fullName, email, password) => {

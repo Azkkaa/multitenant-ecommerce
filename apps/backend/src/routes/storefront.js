@@ -13,14 +13,6 @@ const router = Router();
 const GUEST_MAX_TOTAL_AMOUNT = 300000; // IDR 300,000
 const GUEST_MAX_TOTAL_ITEMS = 3;
 
-// Courier flat shipping rates (in IDR)
-const COURIER_RATES = {
-  JNE: 18000,
-  JNT: 19000,
-  SICEPAT: 17000,
-  INSTANT: 35000
-};
-
 /**
  * Validation schema for storefront checkout
  */
@@ -37,10 +29,8 @@ const checkoutSchema = z
       .string()
       .min(10, 'Delivery address must be at least 10 characters')
       .max(500, 'Delivery address cannot exceed 500 characters'),
-    courier: z.enum(['JNE', 'JNT', 'SICEPAT', 'INSTANT'], {
-      errorMap: () => ({ message: 'Invalid courier selection' })
-    }),
-    paymentMethod: z.enum(['COD', 'BANK_TRANSFER', 'QRIS'], {
+    shippingMethodId: z.string().uuid('Please select a valid shipping method'),
+    paymentMethod: z.enum(['QRIS', 'EWALLET', 'BANK_TRANSFER'], {
       errorMap: () => ({ message: 'Invalid payment method selection' })
     }),
     items: z
@@ -60,6 +50,35 @@ const checkoutSchema = z
       .max(50, 'Max 50 distinct items per order')
   })
   .strict();
+
+const guestOrderLookupSchema = z
+  .object({
+    orderCodes: z
+      .array(z.string().trim().min(4, 'Invalid order code').max(40, 'Invalid order code'))
+      .min(1, 'At least one order code is required')
+      .max(20, 'Maximum 20 order codes per request')
+  })
+  .strict();
+
+const trackOrderCodeSchema = z
+  .string()
+  .trim()
+  .min(4, 'Invalid order code format')
+  .max(40, 'Invalid order code format')
+  .regex(/^[A-Za-z0-9-]+$/, 'Invalid order code format')
+  .transform((val) => val.toUpperCase());
+
+const productsQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(48).default(12),
+  category: z.string().trim().max(60).optional(),
+  search: z.string().trim().max(80).optional()
+});
+
+function sanitizePostgrestSearch(input) {
+  if (!input || typeof input !== 'string') return '';
+  return input.replace(/[,()*%\\]/g, ' ').replace(/\s+/g, ' ').trim();
+}
 
 /**
  * Parse PostgreSQL P0001 message formatted as `INSUFFICIENT_STOCK:<name>:<available>`
@@ -85,31 +104,259 @@ function parseInsufficientStockMessage(message) {
 
 /**
  * GET /api/storefront/config
- * Public configuration endpoint for tenant storefronts
+ * Public configuration endpoint for tenant storefronts, including strictly verified merchant contact info.
  */
 router.get('/config', tenantResolver, async (req, res, next) => {
   try {
-    const { data: products, error } = await supabase
+    const [productsResult, merchantResult] = await Promise.all([
+      supabase
+        .from('products')
+        .select('id, name, description, price, image_url, category, stock')
+        .eq('tenant_id', req.tenant.id)
+        .eq('is_active', true)
+        .order('created_at', { ascending: false }),
+      req.tenant.owner_id
+        ? supabase
+            .from('profile_merchant')
+            .select('email, phone, email_verified, phone_verified')
+            .eq('id', req.tenant.owner_id)
+            .maybeSingle()
+        : Promise.resolve({ data: null, error: null })
+    ]);
+
+    if (productsResult.error) {
+      return next(productsResult.error);
+    }
+
+    if (merchantResult.error) {
+      return next(merchantResult.error);
+    }
+
+    const merchant = merchantResult.data || null;
+    const contact = {
+      email: merchant?.email_verified ? merchant.email : null,
+      phone: merchant?.phone_verified ? merchant.phone : null
+    };
+
+    return res.json({
+      store: {
+        id: req.tenant.id,
+        storeName: req.tenant.store_name,
+        storeAddress: req.tenant.store_address || null,
+        themeColor: req.tenant.theme_color,
+        logoUrl: req.tenant.logo_url,
+        description: req.tenant.description,
+        contact
+      },
+      storeAddress: req.tenant.store_address || null,
+      contact,
+      products: productsResult.data || []
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/storefront/products
+ * Paginated, filterable public product catalog for the resolved tenant storefront.
+ */
+router.get('/products', tenantResolver, async (req, res, next) => {
+  try {
+    const { page, limit, category, search } = productsQuerySchema.parse(req.query);
+    const offset = (page - 1) * limit;
+    const normalizedCategory =
+      category && category.toLowerCase() !== 'all' ? category : null;
+    const safeSearch = sanitizePostgrestSearch(search);
+
+    let productsQuery = supabase
       .from('products')
-      .select('id, name, description, price, image_url, category, stock')
+      .select('id, name, description, price, image_url, category, stock, created_at', {
+        count: 'exact'
+      })
+      .eq('tenant_id', req.tenant.id)
+      .eq('is_active', true);
+
+    if (normalizedCategory) {
+      productsQuery = productsQuery.eq('category', normalizedCategory);
+    }
+
+    if (safeSearch) {
+      productsQuery = productsQuery.or(
+        `name.ilike.%${safeSearch}%,description.ilike.%${safeSearch}%`
+      );
+    }
+
+    const [productsResult, categoriesResult] = await Promise.all([
+      productsQuery
+        .order('created_at', { ascending: false })
+        .range(offset, offset + limit - 1),
+      supabase
+        .from('products')
+        .select('category')
+        .eq('tenant_id', req.tenant.id)
+        .eq('is_active', true)
+    ]);
+
+    if (productsResult.error) {
+      return next(productsResult.error);
+    }
+
+    if (categoriesResult.error) {
+      return next(categoriesResult.error);
+    }
+
+    const total = productsResult.count ?? 0;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const categories = [
+      ...new Set(
+        (categoriesResult.data || [])
+          .map((row) => (typeof row.category === 'string' ? row.category.trim() : ''))
+          .filter(Boolean)
+      )
+    ].sort((a, b) => a.localeCompare(b));
+
+    return res.status(200).json({
+      data: productsResult.data || [],
+      categories,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasNext: page < totalPages,
+        hasPrev: page > 1
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/storefront/shipping-methods
+ * Public active shipping methods for the resolved tenant storefront.
+ */
+router.get('/shipping-methods', tenantResolver, async (req, res, next) => {
+  try {
+    const { data, error } = await supabase
+      .from('tenant_shipping_methods')
+      .select('id, name, description, cost, estimated_days')
       .eq('tenant_id', req.tenant.id)
       .eq('is_active', true)
+      .order('sort_order', { ascending: true })
+      .order('cost', { ascending: true });
+
+    if (error) {
+      return next(error);
+    }
+
+    return res.status(200).json({ data: data || [] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /api/storefront/orders/guest-lookup
+ * Public tenant-scoped lookup for unclaimed guest orders by order codes stored locally.
+ * Returns only non-PII status and payment fields.
+ */
+router.post('/orders/guest-lookup', strictLimiter, tenantResolver, async (req, res, next) => {
+  try {
+    const { orderCodes } = guestOrderLookupSchema.parse(req.body);
+    const uniqueCodes = [...new Set(orderCodes)];
+
+    const { data, error } = await supabase
+      .from('orders')
+      .select(
+        'id, order_code, status, payment_status, payment_method, courier, shipping_cost, total_amount, snap_token, snap_redirect_url, created_at, paid_at'
+      )
+      .eq('tenant_id', req.tenant.id)
+      .is('customer_id', null)
+      .in('order_code', uniqueCodes)
       .order('created_at', { ascending: false });
 
     if (error) {
       return next(error);
     }
 
-    return res.json({
-      store: {
-        id: req.tenant.id,
-        storeName: req.tenant.store_name,
-        themeColor: req.tenant.theme_color,
-        logoUrl: req.tenant.logo_url,
-        description: req.tenant.description
-      },
-      products: products || []
+    return res.status(200).json({ data: data || [] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /api/storefront/orders/track/:orderCode
+ * Public, tenant-scoped order tracking endpoint restricted strictly to guest orders (customer_id IS NULL).
+ * Returns strictly non-PII tracking data.
+ */
+router.get('/orders/track/:orderCode', strictLimiter, tenantResolver, async (req, res, next) => {
+  try {
+    const reqLog = req.log || logger;
+    const orderCode = trackOrderCodeSchema.parse(req.params.orderCode);
+
+    const { data: order, error } = await supabase
+      .from('orders')
+      .select(
+        'order_code, status, payment_status, payment_method, courier, shipping_cost, total_amount, snap_token, snap_redirect_url, created_at, paid_at, order_items ( quantity, unit_price, total_price, products ( name ) )'
+      )
+      .eq('tenant_id', req.tenant.id)
+      .is('customer_id', null)
+      .eq('order_code', orderCode)
+      .maybeSingle();
+
+    if (error) {
+      return next(error);
+    }
+
+    if (!order) {
+      return res.status(404).json({
+        error: 'Pesanan tidak ditemukan.',
+        code: 'ORDER_NOT_FOUND'
+      });
+    }
+
+    const isPending = order.status === 'pending';
+    const rawItems = Array.isArray(order.order_items) ? order.order_items : [];
+    const items = rawItems.map((item) => {
+      const quantity = Number(item.quantity) || 0;
+      const unitPrice = Number(item.unit_price) || 0;
+      const subtotal =
+        item.total_price !== undefined && item.total_price !== null
+          ? Number(item.total_price)
+          : quantity * unitPrice;
+
+      return {
+        productName: item.products?.name || 'Storefront Item',
+        quantity,
+        unitPrice,
+        subtotal
+      };
     });
+
+    const trackingData = {
+      orderCode: order.order_code,
+      status: order.status,
+      paymentStatus: order.payment_status,
+      paymentMethod: order.payment_method,
+      courier: order.courier,
+      shippingCost: Number(order.shipping_cost) || 0,
+      totalAmount: Number(order.total_amount) || 0,
+      createdAt: order.created_at,
+      paidAt: order.paid_at || null,
+      snapToken: isPending ? order.snap_token || null : null,
+      snapRedirectUrl: isPending ? order.snap_redirect_url || null : null,
+      items
+    };
+
+    reqLog.info(
+      { tenantId: req.tenant.id, orderCode: order.order_code, status: order.status },
+      'Public order tracking lookup'
+    );
+
+    return res.status(200).json({ data: trackingData });
   } catch (err) {
     next(err);
   }
@@ -129,64 +376,37 @@ router.post(
     try {
       const reqLog = req.log || logger;
       const validatedData = checkoutSchema.parse(req.body);
-      const { customerName, customerWhatsapp, shippingAddress, courier, paymentMethod, items } =
-        validatedData;
+      const {
+        customerName,
+        customerWhatsapp,
+        shippingAddress,
+        shippingMethodId,
+        paymentMethod,
+        items
+      } = validatedData;
 
-      // Rule A: Block Cash on Delivery (COD) for unauthenticated guests
-      if (!req.user && paymentMethod === 'COD') {
-        reqLog.warn(
-          { tenantId: req.tenant.id, ip: req.ip, code: 'AUTH_REQUIRED_FOR_COD' },
-          'Blocked unauthenticated guest COD checkout attempt'
-        );
-        return res.status(401).json({
-          error: 'Please sign in to your customer account to use Cash on Delivery (COD).',
-          code: 'AUTH_REQUIRED_FOR_COD'
+      // Authoritative database lookup for selected shipping method scoped to active tenant
+      const { data: shippingMethod, error: shippingError } = await supabase
+        .from('tenant_shipping_methods')
+        .select('id, name, cost')
+        .eq('id', shippingMethodId)
+        .eq('tenant_id', req.tenant.id)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (shippingError) {
+        return next(shippingError);
+      }
+
+      if (!shippingMethod) {
+        return res.status(400).json({
+          error: 'Selected shipping method is unavailable.',
+          code: 'INVALID_SHIPPING_METHOD'
         });
       }
 
-      // Rule A2: Zero-Trust real-time verification check for authenticated COD checkouts
-      if (paymentMethod === 'COD' && req.user) {
-        const { data: profile, error: profileError } = await supabase
-          .from('profile_user')
-          .select('email_verified, phone_verified, phone')
-          .eq('id', req.user.id)
-          .eq('tenant_id', req.tenant.id)
-          .maybeSingle();
-
-        if (profileError) {
-          return next(profileError);
-        }
-
-        if (!profile) {
-          return res.status(403).json({
-            error: 'Customer account not found for this store.',
-            code: 'ACCOUNT_NOT_FOUND'
-          });
-        }
-
-        const missing = [];
-        if (!Boolean(profile.email_verified)) {
-          missing.push('email');
-        }
-        if (!Boolean(profile.phone_verified)) {
-          missing.push('phone');
-        }
-
-        if (missing.length > 0) {
-          reqLog.warn(
-            { tenantId: req.tenant.id, customerId: req.user.id, missing },
-            'COD checkout blocked: unverified customer account'
-          );
-          return res.status(403).json({
-            error:
-              'Email and WhatsApp phone verification are required to use Cash on Delivery (COD).',
-            code: 'VERIFICATION_REQUIRED_FOR_COD',
-            missing
-          });
-        }
-      }
-
-      const shippingCost = COURIER_RATES[courier];
+      const courierName = shippingMethod.name.slice(0, 30);
+      const shippingCost = Number(shippingMethod.cost);
 
       // Generate readable, unique order tracking code
       const orderCode = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.random()
@@ -202,7 +422,7 @@ router.post(
         p_customer_name: customerName,
         p_customer_whatsapp: customerWhatsapp,
         p_shipping_address: shippingAddress,
-        p_courier: courier,
+        p_courier: courierName,
         p_shipping_cost: shippingCost,
         p_payment_method: paymentMethod,
         p_items: items.map((i) => ({ product_id: i.productId, quantity: i.quantity })),
@@ -255,30 +475,6 @@ router.post(
       const data = Array.isArray(rpcData) ? rpcData[0] : rpcData;
       if (!data) {
         return next(new Error('Atomic checkout RPC returned empty result'));
-      }
-
-      if (paymentMethod === 'COD') {
-        reqLog.info(
-          {
-            tenantId: req.tenant.id,
-            orderId: data.id,
-            orderCode: data.order_code,
-            totalAmount: data.total_amount,
-            paymentMethod: data.payment_method,
-            paymentStatus: 'unpaid'
-          },
-          'Atomic checkout completed'
-        );
-
-        return res.status(201).json({
-          orderCode: data.order_code,
-          totalAmount: data.total_amount,
-          status: data.status,
-          paymentMethod: data.payment_method,
-          paymentStatus: 'unpaid',
-          snapToken: null,
-          snapRedirectUrl: null
-        });
       }
 
       let snapToken;

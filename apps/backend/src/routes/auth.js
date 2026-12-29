@@ -48,6 +48,7 @@ const TENANT_PUBLIC_COLUMNS = [
   'id',
   'owner_id',
   'store_name',
+  'store_address',
   'subdomain',
   'custom_domain',
   'cf_status',

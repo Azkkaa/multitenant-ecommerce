@@ -50,6 +50,15 @@ const ordersQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(20).default(10)
 });
 
+const claimOrdersSchema = z
+  .object({
+    orderCodes: z
+      .array(z.string().trim().min(4, 'Invalid order code').max(40, 'Invalid order code'))
+      .min(1, 'At least one order code is required')
+      .max(20, 'Maximum 20 order codes per request')
+  })
+  .strict();
+
 const updateProfileSchema = z
   .object({
     fullName: z
@@ -300,6 +309,54 @@ router.get(
           total,
           totalPages
         }
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/storefront/orders/claim
+ * Permanently attaches unclaimed guest orders matching `orderCodes` to the authenticated customer.
+ */
+router.post(
+  '/orders/claim',
+  tenantResolver,
+  authenticate,
+  requireRole('customer'),
+  async (req, res, next) => {
+    try {
+      const reqLog = req.log || logger;
+      const { orderCodes } = claimOrdersSchema.parse(req.body);
+      const uniqueCodes = [...new Set(orderCodes)];
+
+      const { data: claimed, error } = await supabase
+        .from('orders')
+        .update({ customer_id: req.user.id })
+        .eq('tenant_id', req.tenant.id)
+        .is('customer_id', null)
+        .in('order_code', uniqueCodes)
+        .select('order_code');
+
+      if (error) {
+        return next(error);
+      }
+
+      const claimedRows = claimed || [];
+
+      reqLog.info(
+        {
+          tenantId: req.tenant.id,
+          customerId: req.user.id,
+          claimedCount: claimedRows.length
+        },
+        'Guest orders claimed by customer'
+      );
+
+      return res.status(200).json({
+        claimedCount: claimedRows.length,
+        claimedOrderCodes: claimedRows.map((o) => o.order_code)
       });
     } catch (err) {
       next(err);

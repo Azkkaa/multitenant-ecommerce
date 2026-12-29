@@ -12,7 +12,7 @@ const router = express.Router({ mergeParams: true });
 router.use(authenticate, requireRole('merchant'), verifyTenantOwner);
 
 const ORDER_STATUSES = ['pending', 'paid', 'shipped', 'completed', 'cancelled'];
-const PAYMENT_METHODS = ['COD', 'BANK_TRANSFER', 'QRIS'];
+const PAYMENT_METHODS = ['QRIS', 'EWALLET', 'BANK_TRANSFER', 'COD'];
 
 const ORDER_SELECT = [
   'id',
